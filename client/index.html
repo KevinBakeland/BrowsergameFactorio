@@ -49,12 +49,20 @@
   <!-- hotbar (machines) -->
   <div id="hotbar"></div>
 
-  <!-- besturing -->
-  <div id="controls">
-    <b>WASD</b> bewegen &nbsp;·&nbsp; <b>klik</b> erts = minen &nbsp;·&nbsp; <b>wiel</b> zoom
-    &nbsp;·&nbsp; <b>1-6</b> machine kiezen &nbsp;·&nbsp; <b>R</b> draaien &nbsp;·&nbsp; <b>klik</b> plaatsen
-    &nbsp;·&nbsp; <b>rechtermuisknop</b> sloop/annuleer &nbsp;·&nbsp; <b>klik</b> op kist/miner = openen
-    &nbsp;·&nbsp; <b>i</b> inventaris &nbsp;·&nbsp; <b>c</b> craften &nbsp;·&nbsp; <b>y</b> chat
+  <!-- menu rechts onder: controls -->
+  <div id="sideMenu" hidden>
+    <button id="controlsBtn" title="Toetsen instellen">⌨️ Controls</button>
+  </div>
+
+  <!-- controls (keybinds) overlay -->
+  <div id="bindPanel" hidden>
+    <div class="bindHead">
+      <span>⌨️ Toetsen</span>
+      <button id="bindReset" title="Terug naar standaard">reset</button>
+      <button id="bindClose" title="Sluiten">✕</button>
+    </div>
+    <div id="bindList"></div>
+    <div class="legend">klik op een toets en druk daarna op de nieuwe toets</div>
   </div>
 
   <!-- chat -->

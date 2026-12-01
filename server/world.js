@@ -5,8 +5,8 @@
 // (kolen, ijzererts, kopererts, steen). Elke ertsteegel heeft 1 eenheid
 // die gevangen (gemined) kan worden door er op/naast te staan.
 
-const MAP_W = 60;
-const MAP_H = 45;
+const MAP_W = 120;
+const MAP_H = 90;
 const TILE_ORE = 100; // eenheden per tegel — een ertsveld van bv. 4 tegels = 400 eenheden
 
 // tegelcodes
@@ -67,12 +67,15 @@ function generateWorld(seed) {
   const tiles = new Array(MAP_W * MAP_H).fill(T.GRASS);
   const amount = new Float32Array(MAP_W * MAP_H); // overgebleven erts per tegel
 
-  // 1) water via fractal noise
+  // 1) water via fractal noise — GROTE vijvers, geen kleine poeltjes.
+  //    Lage frequentie + minder octaven → gladde, brede vormen (vijvers
+  //    van tientallen tegels); lage drempel → weinig water.
+  const wx = 0.04 * (MAP_W / 60), wy = 0.04 * (MAP_H / 45);
   const ox = rand() * 1000, oy = rand() * 1000;
   for (let y = 0; y < MAP_H; y++) {
     for (let x = 0; x < MAP_W; x++) {
-      const n = fbm((x + ox) * 0.08, (y + oy) * 0.08, 4);
-      if (n < 0.36) tiles[y * MAP_W + x] = T.WATER;
+      const n = fbm((x + ox) * wx, (y + oy) * wy, 3);
+      if (n < 0.30) tiles[y * MAP_W + x] = T.WATER;
     }
   }
 
@@ -97,13 +100,32 @@ function generateWorld(seed) {
   //    niet in de wereld; die bestaan alleen als item).
   const fields = [];
   const resIds = Object.keys(RES).filter((id) => RES[id].code != null);
+  // Bult-centra spreiden: een nieuw centrum mag minstens MIN_FIELD_DIST van
+  // elk bestaande centrum staan (rejection sampling met retry-cap). Het aantal
+  // bulten per resource blijft gelijk — op de grotere map liggen ze daardoor
+  // vanzelf meer verspreid en niet overal tegelijk.
+  const MIN_FIELD_DIST = 15;
+  const placeCenter = () => {
+    for (let tries = 0; tries < 50; tries++) {
+      const x = 4 + rand() * (MAP_W - 8);
+      const y = 4 + rand() * (MAP_H - 8);
+      let ok = true;
+      for (const f of fields) {
+        if (Math.hypot(x - f.cx, y - f.cy) < MIN_FIELD_DIST) { ok = false; break; }
+      }
+      if (ok) return { x, y };
+    }
+    // map bijna vol met centra → terugval op willekeurig
+    return { x: rand() * MAP_W, y: rand() * MAP_H };
+  };
   for (const id of resIds) {
     const count = 6 + Math.floor(rand() * 4);
     for (let i = 0; i < count; i++) {
+      const c = placeCenter();
       fields.push({
         id,
-        cx: rand() * MAP_W,
-        cy: rand() * MAP_H,
+        cx: c.x,
+        cy: c.y,
         r: 2.5 + rand() * 4.5,
       });
     }

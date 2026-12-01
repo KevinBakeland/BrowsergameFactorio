@@ -21,6 +21,8 @@ const RES = {
   copper_wire:  { code: null, color: '#d8b04a', dark: '#8a6a1f', light: '#ffe08a', name: 'Koperdraad' },
   basic_chip:   { code: null, color: '#4ad17a', dark: '#24783f', light: '#8affb0', name: 'Basic chip' },
   gear:         { code: null, color: '#8a8f98', dark: '#4a4f58', light: '#c8cdd6', name: 'Tandwiel' },
+  water:        { code: null, color: '#4aa3ff', dark: '#1e4f8a', light: '#9fd4ff', name: 'Water' },
+  steam:        { code: null, color: '#d8dde5', dark: '#7a8088', light: '#ffffff', name: 'Stoom' },
 };
 // item-catalogus voor iconen/labels (Factorio-achtig); dekt alle craft-/droop-items
 const ITEMS = {
@@ -33,6 +35,8 @@ const ITEMS = {
   copper_wire:   { name: 'Koperdraad',    icon: '➰' },
   basic_chip:    { name: 'Basic chip',    icon: '🟩' },
   gear:          { name: 'Tandwiel (×2)', icon: '⚙️' },
+  water:         { name: 'Water',         icon: '💧' },
+  steam:         { name: 'Stoom',         icon: '💨' },
 };
 const itemIcon = (id) => (ITEMS[id] ? ITEMS[id].icon : '❓');
 const itemName = (id) => (ITEMS[id] ? ITEMS[id].name : id);
@@ -52,7 +56,7 @@ let world = null;            // {w,h,tiles:Uint8Array,amount:Float32Array}
 let myId = null;
 let self = null;             // de eigen speler (locally)
 let players = new Map();     // id -> {x,y,tx,ty,name,mt,mining,color}
-let camera = { x: 0, y: 0, zoom: 1.15 };
+let camera = { x: 0, y: 0, zoom: 1.15, tzoom: 1.15 };
 let mineTarget = null;       // {x,y}
 let selfMine = null;         // lokale spiegel van mijn mining-status
 let keys = {};
@@ -67,6 +71,8 @@ let lastT = performance.now();
 let buildingMap = new Map();   // "x,y" -> building (miner staat op linkerboven)
 let buildingsById = new Map(); // id -> building
 let beltItems = new Map();     // id -> {id,res,n,x,y,tx,ty}
+let pipeState = {};            // buildingId -> {w:water,s:stoom} (bepaalt pijp-animatie)
+let netEnergy = {};            // netId -> energie in het stroomnet (laatste sync)
 let placing = null;           // {type, rot} van de machine die we plaatsen
 let openPanel = null;         // {kind:'chest'|'miner', id}
 let hotbarEls = [];
@@ -79,6 +85,11 @@ const BUILD_DEFS = {
   belt:     { name: 'Loopband', size: 1, icon: '➡️' },
   oven:     { name: 'Oven',     size: 1, icon: '🔥' },
   autocrafter: { name: 'Autocrafter', size: 2, icon: '🏭' },
+  pump:      { name: 'Waterpomp',       size: 1, icon: '💧' },
+  pipe:      { name: 'Pijp',            size: 1, icon: '🟦' },
+  boiler:    { name: 'Boiler',          size: 2, icon: '♨️' },
+  generator: { name: 'Stoomgenerator',  size: 2, icon: '⚡' },
+  pole:      { name: 'Stroompaal',      size: 1, icon: '🗼' },
 };
 const slotRegistry = new Map(); // slot-element -> {kind, id, slot}
 let fps = 0, fpsAcc = 0, fpsN = 0;
@@ -151,6 +162,7 @@ function connect(name) {
         camera.x = self.x; camera.y = self.y;
         document.getElementById('join').style.display = 'none';
         joined = true;
+        document.getElementById('sideMenu').hidden = false;
         break;
       }
       case 'join': addPlayer(m.p); break;
@@ -206,7 +218,8 @@ function connect(name) {
       case 'place': applyBuilding(m.b); break;
       case 'remove': removeBuilding(m.id); break;
       case 'bupdate': updateBuilding(m); break;
-      case 'belts': beltItems = new Map(m.items.map((it) => [it.id, it])); break;
+      case 'belts': beltItems = new Map((m.items || []).map((it) => [it.id, it])); pipeState = m.pipes || {}; break;
+      case 'nets': netEnergy = { ...m.nets }; if (openPanel) renderPanel(); break;
       case 'perr': toast(m.msg); break;
     }
   };
@@ -238,15 +251,37 @@ function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj))
 function bpKey(x, y) { return x + ',' + y; }
 
 // footprint van een type op (x,y)
-function footprint(type, x, y) {
+function footprint(type, x, y, rot = 0) {
   if (type === 'miner' || type === 'autocrafter') return [[x, y], [x + 1, y], [x, y + 1], [x + 1, y + 1]];
+  // boiler 2x2
+  if (type === 'boiler') return [[x, y], [x + 1, y], [x, y + 1], [x + 1, y + 1]];
+  // stoomgenerator 2x6: even rot = 6 breed x 2 hoog, oneven rot = 2 breed x 6 hoog
+  if (type === 'generator') {
+    const fp = [];
+    if (rot % 2 === 0) { for (let i = 0; i < 6; i++) for (let j = 0; j < 2; j++) fp.push([x + i, y + j]); }
+    else { for (let i = 0; i < 2; i++) for (let j = 0; j < 6; j++) fp.push([x + i, y + j]); }
+    return fp;
+  }
+  // waterpomp 1x2: (x,y) = landhelft, rot wijst naar de waterhelft
+  if (type === 'pump') { const [dx, dy] = DIRS[rot % 4]; return [[x, y], [x + dx, y + dy]]; }
   return [[x, y]];
 }
 
 // bouwt een lokaal geldigheids-voorspel (server blijft autoritair)
-function placeValid(type, x, y) {
+function placeValid(type, x, y, rot = 0) {
   if (!world) return false;
-  for (const [fx, fy] of footprint(type, x, y)) {
+  if (type === 'pump') {
+    // waterhelft moet op het water staan, landhelft op land
+    const [dx, dy] = DIRS[rot % 4];
+    const wx = x + dx, wy = y + dy;
+    if (wx < 0 || wy < 0 || wx >= world.w || wy >= world.h) return false;
+    if (world.tiles[wy * world.w + wx] !== T_WATER) return false;
+    if (world.tiles[y * world.w + x] === T_WATER) return false;
+    if (buildingMap.has(bpKey(x, y)) || buildingMap.has(bpKey(wx, wy))) return false;
+    if (self && Math.abs(self.x - (x + 0.5)) < 0.7 && Math.abs(self.y - (y + 0.5)) < 0.7) return false;
+    return true;
+  }
+  for (const [fx, fy] of footprint(type, x, y, rot)) {
     if (fx < 0 || fy < 0 || fx >= world.w || fy >= world.h) return false;
     if (world.tiles[fy * world.w + fx] === T_WATER) return false;
     if (buildingMap.has(bpKey(fx, fy))) return false;
@@ -258,7 +293,7 @@ function placeValid(type, x, y) {
   // miner moet op erts staan
   if (type === 'miner') {
     let onOre = false;
-    for (const [fx, fy] of footprint(type, x, y)) {
+    for (const [fx, fy] of footprint(type, x, y, rot)) {
       if (world.tiles[fy * world.w + fx] > T_WATER) onOre = true;
     }
     if (!onOre) return false;
@@ -272,6 +307,33 @@ function buildingAtTile(tx, ty) {
 }
 
 // ---------------- machines: render
+// Machines die stroom verbruiken (spiegel van server POWER_CONSUMERS; geen pomp!) — zonder stroom flitst er een ⚡
+const POWER_CONSUMERS = new Set(['miner', 'inserter', 'autocrafter']);
+
+// Flitsend ⚡-badge op machines zonder stroom (geen net of leeg net)
+function drawPowerWarning(b, cx, cy, ts, t) {
+  const ok = b.net != null && (netEnergy[b.net] || 0) > 0;
+  if (ok) return;
+  let minx = 99, miny = 99, maxx = -99, maxy = -99;
+  for (const [fx, fy] of footprint(b.type, b.x, b.y, b.rot)) {
+    minx = Math.min(minx, fx); maxx = Math.max(maxx, fx);
+    miny = Math.min(miny, fy); maxy = Math.max(maxy, fy);
+  }
+  const px = (minx + (maxx - minx + 1) / 2 - cx) * ts + innerWidth / 2;
+  const py = (miny + (maxy - miny + 1) / 2 - cy) * ts + innerHeight / 2;
+  const blink = 0.25 + 0.75 * Math.abs(Math.sin(t * 5));
+  ctx.save();
+  ctx.globalAlpha = blink;
+  ctx.fillStyle = 'rgba(150, 30, 30, 0.75)';
+  ctx.beginPath(); ctx.arc(px, py - ts * 0.75, ts * 0.34, 0, 7); ctx.fill();
+  ctx.fillStyle = '#ffe066';
+  ctx.font = `${Math.max(11, ts * 0.45)}px Segoe UI, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('⚡', px, py - ts * 0.75);
+  ctx.restore();
+}
+
 function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
   const { x, y, type, rot } = b;
   if (type === 'miner') {
@@ -291,6 +353,7 @@ function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
     ctx.fillStyle = valid ? '#5a4636' : '#7a3030';
     ctx.beginPath(); ctx.arc(sx, sy, ts * 0.2, 0, 7); ctx.fill();
     ctx.globalAlpha = 1;
+    if (!ghost) drawPowerWarning(b, cx, cy, ts, t); // miner = stroomverbruiker
     return;
   }
   const sx = (x + 0.5 - cx) * ts + innerWidth / 2;
@@ -417,6 +480,203 @@ function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
       }
     }
     ctx.lineCap = 'butt';
+  } else if (type === 'pump') {
+    // 1x2: landhelft op (x,y), waterhelft in de rot-richting
+    const d = DIRS[rot % 4];
+    const seed = b.id || 0;
+    // waterhelft: donkerblauw met pulserende waterplons
+    const wx = x + d[0], wy = y + d[1];
+    const sxx = (wx + 0.5 - cx) * ts + innerWidth / 2;
+    const syy = (wy + 0.5 - cy) * ts + innerHeight / 2;
+    ctx.fillStyle = valid ? '#1e4f8a' : '#5a3030';
+    ctx.fillRect(sxx - ts * 0.45, syy - ts * 0.45, ts * 0.9, ts * 0.9);
+    const pl = 0.5 + 0.5 * Math.sin(t * 2 + seed);
+    ctx.fillStyle = valid ? `rgba(74,163,255,${0.6 + pl * 0.4})` : '#7a4040';
+    ctx.beginPath(); ctx.arc(sxx, syy, ts * 0.26, 0, 7); ctx.fill();
+    // landhelft: machinekast met arm richting het water
+    ctx.fillStyle = valid ? '#5a7a94' : '#7a3030';
+    ctx.fillRect(sx - ts * 0.42, sy - ts * 0.42, ts * 0.84, ts * 0.84);
+    ctx.strokeStyle = valid ? '#2c3e50' : '#3a1414';
+    ctx.lineWidth = Math.max(2, ts * 0.07);
+    ctx.strokeRect(sx - ts * 0.42, sy - ts * 0.42, ts * 0.84, ts * 0.84);
+    ctx.strokeStyle = valid ? '#c8d8e8' : '#d08080';
+    ctx.lineWidth = Math.max(3, ts * 0.12);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.lineTo(sx + d[0] * ts * 0.62, sy + d[1] * ts * 0.62);
+    ctx.stroke();
+    ctx.lineCap = 'butt';
+  } else if (type === 'pipe') {
+    // staalblauwe pijp, DUNNER dan een band. Inhoud bepaalt de streep + animatie:
+    //   leeg = rustig (geen streep), water = blauw + stroom, stoom = wit + stroom
+    // Richting: automatische stroomrichting van de server (st.sd / st.wd) — de
+    // pijp "draait" mee met de echte stroom; pas zonder stroom valt terug op rotatie.
+    const seed = b.id || 0;
+    const st = pipeState[b.id] || { w: false, s: false };
+    const hasWater = st.w, hasSteam = st.s;
+    const fd = hasSteam ? st.sd : (hasWater ? st.wd : -1);
+    const d = (fd != null && fd >= 0) ? DIRS[fd] : DIRS[rot % 4];
+    ctx.fillStyle = valid ? '#5a7a94' : '#5a3030';
+    ctx.fillRect(sx - ts * 0.36, sy - ts * 0.36, ts * 0.72, ts * 0.72);
+    ctx.strokeStyle = valid ? '#2c3e50' : '#301414';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(sx - ts * 0.36, sy - ts * 0.36, ts * 0.72, ts * 0.72);
+    const half = ts * 0.13;
+    ctx.save();
+    ctx.beginPath();
+    if (d[0] !== 0) ctx.rect(sx - ts / 2, sy - half, ts, half * 2);
+    else            ctx.rect(sx - half, sy - ts / 2, half * 2, ts);
+    ctx.clip();
+    ctx.fillStyle = valid ? '#35557a' : '#421818';
+    ctx.fillRect(sx - ts / 2, sy - ts / 2, ts, ts);
+    if (hasWater || hasSteam) {
+      const spacing = ts * 0.5;
+      const dirSign = d[0] !== 0 ? d[0] : d[1];
+      const scroll = (((t * 20 + seed) * dirSign) % spacing + spacing) % spacing;
+      // kleur: stoom = wit (wint bij beide), water = blauw
+      const stripe = hasSteam
+        ? (valid ? 'rgba(255,255,255,0.85)' : 'rgba(224,112,112,0.7)')
+        : (valid ? 'rgba(90,170,255,0.9)' : 'rgba(224,112,112,0.7)');
+      ctx.strokeStyle = stripe;
+      ctx.lineWidth = Math.max(2, ts * 0.1);
+      ctx.lineCap = 'round';
+      for (let s = -ts / 2 + scroll; s < ts / 2; s += spacing) {
+        ctx.beginPath();
+        if (d[0] !== 0) { ctx.moveTo(sx + s - ts * 0.1, sy); ctx.lineTo(sx + s + ts * 0.1, sy); }
+        else            { ctx.moveTo(sx, sy + s - ts * 0.1); ctx.lineTo(sx, sy + s + ts * 0.1); }
+        ctx.stroke();
+      }
+      ctx.lineCap = 'butt';
+    }
+    ctx.restore();
+  } else if (type === 'boiler') {
+    // stalen ketel met vuurdeur + voortgangsbalk (2x2)
+    const seed = b.id || 0;
+    const bx = (x + 1 - cx) * ts + innerWidth / 2;   // midden van 2x2
+    const by = (y + 1 - cy) * ts + innerHeight / 2;
+    const w2 = ts * 2;
+    ctx.fillStyle = valid ? '#4a5560' : '#7a3030';
+    ctx.fillRect(bx - w2 / 2, by - w2 / 2, w2, w2);
+    ctx.strokeStyle = valid ? '#222a32' : '#3a1414';
+    ctx.lineWidth = Math.max(2, ts * 0.08);
+    ctx.strokeRect(bx - w2 / 2, by - w2 / 2, w2, w2);
+    // poortjes DYNAMIEK: op elke zijde waar écht een pijp aansluit, gekleurd op
+    // de vloeistof (blauw = water, wit = stoom, grijs = leeg) — zo staan de
+    // poorten altijd gelijk met de buizen
+    for (const [fx, fy] of footprint('boiler', x, y)) {
+      for (let dir = 0; dir < 4; dir++) {
+        const [px, py] = DIRS[dir];
+        const nb = buildingAtTile(fx + px, fy + py);
+        if (!nb || nb.type !== 'pipe') continue;
+        const st = pipeState[nb.id];
+        const color = (st && st.w) ? '#4aa3ff' : (st && st.s) ? '#d8dde5' : '#9aa0a8';
+        // poortje op de EXACTE tegel-rand waar de pijp aansluit
+        const s = ts * 0.16;
+        const ty = (fy + 0.5 - cy) * ts + innerHeight / 2; // midden van tegel fy (y-as)
+        const tx = (fx + 0.5 - cx) * ts + innerWidth / 2;  // midden van tegel fx (x-as)
+        if (px !== 0) {
+          const ex = px > 0 ? (fx + 1 - cx) * ts + innerWidth / 2 : (fx - cx) * ts + innerWidth / 2;
+          ctx.fillStyle = valid ? color : '#421818';
+          ctx.fillRect(px > 0 ? ex : ex - s, ty - ts * 0.25, s, ts * 0.5);
+        } else {
+          const ey = py > 0 ? (fy + 1 - cy) * ts + innerHeight / 2 : (fy - cy) * ts + innerHeight / 2;
+          ctx.fillStyle = valid ? color : '#421818';
+          ctx.fillRect(tx - ts * 0.25, py > 0 ? ey : ey - s, ts * 0.5, s);
+        }
+      }
+    }
+    const busy = !!(b.fuel > 0 && b.water >= 1);
+    const glow = busy ? 0.5 + 0.5 * Math.sin(t * 6 + seed) : 0;
+    ctx.fillStyle = busy ? `rgba(255,${Math.floor(120 + glow * 120)},40,0.9)` : '#1c1410';
+    ctx.beginPath(); ctx.arc(bx, by + ts * 0.2, ts * 0.28, 0, 7); ctx.fill();
+    ctx.font = `${ts * 0.6}px Segoe UI, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = valid ? '#fff' : '#e08080';
+    ctx.fillText('♨️', bx, by - ts * 0.2);
+    ctx.textAlign = 'start';
+    if (b.prog > 0 && b.prog < 1000) {
+      const bw = ts * 1.6, bh = Math.max(3, ts * 0.14);
+      const bby = by - ts * 0.9;
+      ctx.fillStyle = 'rgba(0,0,0,.45)';
+      ctx.fillRect(bx - bw / 2, bby, bw, bh);
+      ctx.fillStyle = '#d8dde5';
+      ctx.fillRect(bx - bw / 2, bby, bw * Math.min(1, b.prog / 1000), bh);
+    }
+  } else if (type === 'generator') {
+    // stoomgenerator: grote kast met bliksem, gele gloed als hij levert (2x6)
+    const seed = b.id || 0;
+    const horiz = rot % 2 === 0;
+    const gw = horiz ? ts * 6 : ts * 2;
+    const gh = horiz ? ts * 2 : ts * 6;
+    const gsx = horiz ? (x + 3 - cx) * ts + innerWidth / 2 : (x + 1 - cx) * ts + innerWidth / 2;
+    const gsy = horiz ? (y + 1 - cy) * ts + innerHeight / 2 : (y + 3 - cy) * ts + innerHeight / 2;
+    const hasNet = b.net != null;
+    ctx.fillStyle = valid ? (hasNet ? '#3a4a3a' : '#4a5560') : '#7a3030';
+    ctx.fillRect(gsx - gw / 2, gsy - gh / 2, gw, gh);
+    ctx.strokeStyle = valid ? '#20261e' : '#3a1414';
+    ctx.lineWidth = Math.max(2, ts * 0.08);
+    ctx.strokeRect(gsx - gw / 2, gsy - gh / 2, gw, gh);
+    // stoompoortjes DYNAMIEK: op de EXACTE tegel-rand waar een pijp aansluit
+    // (wit = stoom, grijs = leeg) — zo raken de poorten de buizen
+    for (const [fx, fy] of footprint('generator', x, y, rot)) {
+      for (let dir = 0; dir < 4; dir++) {
+        const [px, py] = DIRS[dir];
+        const nb = buildingAtTile(fx + px, fy + py);
+        if (!nb || nb.type !== 'pipe') continue;
+        const st = pipeState[nb.id];
+        const color = (st && st.s) ? '#d8dde5' : '#9aa0a8';
+        const s = ts * 0.16;
+        const ty = (fy + 0.5 - cy) * ts + innerHeight / 2;
+        const tx = (fx + 0.5 - cx) * ts + innerWidth / 2;
+        if (px !== 0) {
+          const ex = px > 0 ? (fx + 1 - cx) * ts + innerWidth / 2 : (fx - cx) * ts + innerWidth / 2;
+          ctx.fillStyle = valid ? color : '#421818';
+          ctx.fillRect(px > 0 ? ex : ex - s, ty - ts * 0.25, s, ts * 0.5);
+        } else {
+          const ey = py > 0 ? (fy + 1 - cy) * ts + innerHeight / 2 : (fy - cy) * ts + innerHeight / 2;
+          ctx.fillStyle = valid ? color : '#421818';
+          ctx.fillRect(tx - ts * 0.25, py > 0 ? ey : ey - s, ts * 0.5, s);
+        }
+      }
+    }
+    const active = hasNet && (b.steam || 0) > 0;
+    if (active) {
+      const glow = 0.5 + 0.5 * Math.sin(t * 8 + seed);
+      ctx.save();
+      ctx.globalAlpha = 0.25 + glow * 0.3;
+      ctx.fillStyle = '#ffe066';
+      ctx.beginPath(); ctx.arc(gsx, gsy, Math.min(gw, gh) * 0.4, 0, 7); ctx.fill();
+      ctx.restore();
+    }
+    ctx.font = `${ts * 0.6}px Segoe UI, sans-serif`;
+    ctx.textAlign = 'center';
+    const baseA = ghost ? 0.6 : 1;
+    ctx.globalAlpha = active ? baseA : baseA * 0.5;
+    ctx.fillStyle = '#fff';
+    ctx.fillText('⚡', gsx, gsy + ts * 0.2);
+    ctx.globalAlpha = baseA;
+    ctx.textAlign = 'start';
+  } else if (type === 'pole') {
+    // stroompaal met dwarsbalk, knopje verlicht als het net stroom levert
+    const seed = b.id || 0;
+    const on = b.net != null && (netEnergy[b.net] || 0) > 0;
+    ctx.strokeStyle = valid ? '#8a9099' : '#d08080';
+    ctx.lineWidth = Math.max(3, ts * 0.12);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(sx, sy + ts * 0.45);
+    ctx.lineTo(sx, sy - ts * 0.45);
+    ctx.moveTo(sx - ts * 0.3, sy - ts * 0.32);
+    ctx.lineTo(sx + ts * 0.3, sy - ts * 0.32);
+    ctx.stroke();
+    ctx.lineCap = 'butt';
+    ctx.fillStyle = on ? `rgba(255,224,102,${0.7 + 0.3 * Math.sin(t * 5 + seed)})` : '#3a3f47';
+    ctx.beginPath(); ctx.arc(sx, sy - ts * 0.32, ts * 0.12, 0, 7); ctx.fill();
+    // vaag 5x5 aura-kader
+    ctx.strokeStyle = on ? 'rgba(255,224,102,0.15)' : 'rgba(160,170,180,0.12)';
+    ctx.lineWidth = Math.max(1, ts * 0.05);
+    ctx.strokeRect(sx - ts * 2.5, sy - ts * 2.5, ts * 5, ts * 5);
   } else if (type === 'oven') {
     // bakstenen furnace
     ctx.fillStyle = valid ? '#7a4a3a' : '#7a3030';
@@ -494,13 +754,16 @@ function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
       }
     }
     ctx.globalAlpha = 1;
+    if (!ghost) drawPowerWarning(b, cx, cy, ts, t); // autocrafter = stroomverbruiker
     return;
   }
+  if (POWER_CONSUMERS.has(type) && !ghost) drawPowerWarning(b, cx, cy, ts, t); // 1x1 (inserter)
   ctx.globalAlpha = 1;
 }
 
 function drawBelts(cx, cy, ts) {
   for (const it of beltItems.values()) {
+    if (it.res === 'water' || it.res === 'steam') continue; // die zie je in de pijp-animatie
     const r = RES[it.res];
     if (!r) continue;
     const sx = (it.x - cx) * ts + innerWidth / 2;
@@ -517,13 +780,14 @@ function drawBelts(cx, cy, ts) {
 function applyBuilding(m) {
   const b = m;
   if (b.type === 'autocrafter') b.ac = { prog: b.progress || 0, recipe: b.recipe, inputs: b.inputs, out: b.out };
+  if (b.type === 'pipe') { b.water = 0; b.steam = 0; } // vloeistofniveau komt via de belts-sync
   buildingsById.set(b.id, b);
-  for (const [fx, fy] of footprint(b.type, b.x, b.y)) buildingMap.set(bpKey(fx, fy), b);
+  for (const [fx, fy] of footprint(b.type, b.x, b.y, b.rot)) buildingMap.set(bpKey(fx, fy), b);
 }
 function removeBuilding(id) {
   const b = buildingsById.get(id);
   if (!b) return;
-  for (const [fx, fy] of footprint(b.type, b.x, b.y)) {
+  for (const [fx, fy] of footprint(b.type, b.x, b.y, b.rot)) {
     if (buildingMap.get(bpKey(fx, fy)) === b) buildingMap.delete(bpKey(fx, fy));
   }
   buildingsById.delete(id);
@@ -541,7 +805,46 @@ function updateBuilding(m) {
   }
   if (m.oven) { b.fuel = m.oven.fuel; b.ore = m.oven.ore; b.out = m.oven.out; }
   if (m.ac) b.ac = m.ac;
+  if (m.boiler) { b.fuel = m.boiler.fuel; b.water = m.boiler.water; b.out = m.boiler.out; b.prog = m.boiler.prog; }
+  if (m.gen) { b.steam = m.gen.steam; b.net = m.gen.net; }
+  if (m.pole) b.net = m.pole.net;
+  if (POWER_CONSUMERS.has(b.type) && 'net' in m) b.net = m.net; // stroomnet van verbruikermachines
   if (openPanel && openPanel.id === m.id) renderPanel();
+}
+
+// ---------------- keybindings (bewerkbaar via het controls-menu)
+const BUILD_ORDER = ['miner', 'chest', 'inserter', 'belt', 'oven', 'autocrafter', 'pump', 'pipe', 'boiler', 'generator', 'pole'];
+const DEFAULT_BINDS = {
+  up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD',
+  rotate: 'KeyR', inv: 'KeyI', craft: 'KeyC', chat: 'KeyY',
+  hot: ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0', 'KeyQ'],
+};
+function loadBinds() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('fabriek_binds') || 'null');
+    if (!raw || !Array.isArray(raw.hot) || raw.hot.length !== 11) return { ...DEFAULT_BINDS, hot: [...DEFAULT_BINDS.hot] };
+    return { ...DEFAULT_BINDS, ...raw, hot: raw.hot.slice(0, 11) };
+  } catch { return { ...DEFAULT_BINDS, hot: [...DEFAULT_BINDS.hot] }; }
+}
+let BINDS = loadBinds();
+function saveBinds() { localStorage.setItem('fabriek_binds', JSON.stringify(BINDS)); }
+function keyName(code) {
+  if (!code) return '–';
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  if (code.startsWith('Arrow')) return { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→' }[code];
+  return code;
+}
+function bindTargets() { // [target, label]
+  return [
+    ['up', 'Bewegen omhoog'], ['down', 'Bewegen omlaag'],
+    ['left', 'Bewegen links'], ['right', 'Bewegen rechts'],
+    ['rotate', 'Draaien'], ['inv', 'Inventaris'], ['craft', 'Craften'], ['chat', 'Chat openen'],
+    ...BUILD_ORDER.map((t, i) => ['hot:' + i, BUILD_DEFS[t].name + ' (hotbar)']),
+  ];
+}
+function bindCodeFor(target) {
+  return target.startsWith('hot:') ? BINDS.hot[+target.slice(4)] : BINDS[target];
 }
 
 // ---------------- input
@@ -549,28 +852,26 @@ addEventListener('keydown', (e) => {
   if (document.activeElement === chatInput) {
     if (e.key === 'Enter') sendChat();
     if (e.key === 'Escape') chatInput.blur();
-    return;
+    return; // gewoon typen in de chat blijft mogelijk
   }
+  if (rebindKey) { doRebind(e); return; }
   keys[e.code] = true;
-  if (e.code === 'KeyI') { showInvCraft('inv'); return; }
-  if (e.code === 'KeyC') { showInvCraft('craft'); return; }
-  // hotbar: 1-5 kiezen machine-type
-  if (e.code === 'Digit1') selectPlacing('miner');
-  else if (e.code === 'Digit2') selectPlacing('chest');
-  else if (e.code === 'Digit3') selectPlacing('inserter');
-  else if (e.code === 'Digit4') selectPlacing('belt');
-  else if (e.code === 'Digit5') selectPlacing('oven');
-  else if (e.code === 'Digit6') selectPlacing('autocrafter');
-  else if (e.code === 'KeyR') {
-    if (placing) { placing.rot = (placing.rot + 1) % 4; updateHotbar(); }
+  if (e.code === BINDS.inv) { showInvCraft('inv'); return; }
+  if (e.code === BINDS.craft) { showInvCraft('craft'); return; }
+  // hotbar: gecoördineerde toetsen kiezen machine-type
+  const hi = BINDS.hot.indexOf(e.code);
+  if (hi >= 0) { selectPlacing(BUILD_ORDER[hi]); }
+  if (e.code === BINDS.rotate && placing) {
+    placing.rot = (placing.rot + 1) % 4; updateHotbar();
   }
   if (e.code === 'Escape') {
     if (placing) { placing = null; updateHotbar(); }
     else if (openPanel) closePanel();
+    else if (bindPanel && !bindPanel.hidden) { bindPanel.hidden = true; rebindKey = null; renderBindList(); }
     else if (invCraftEl && !invCraftEl.hidden) invCraftEl.hidden = true;
     else stopMine();
   }
-  if (e.code === 'KeyY') chatInput.focus();
+  if (e.code === BINDS.chat) { chatInput.focus(); e.preventDefault(); }
 });
 addEventListener('keyup', (e) => { keys[e.code] = false; });
 
@@ -599,7 +900,7 @@ canvas.addEventListener('mousedown', (e) => {
   }
 
   const b = buildingAtTile(tx, ty);
-  const isMachine = b && (b.type === 'chest' || b.type === 'miner' || b.type === 'oven' || b.type === 'autocrafter');
+  const isMachine = b && (b.type === 'chest' || b.type === 'miner' || b.type === 'oven' || b.type === 'autocrafter' || b.type === 'boiler' || b.type === 'generator' || b.type === 'pole' || b.type === 'pump');
 
   // paneel open + klik buiten op een machine = sluiten
   if (openPanel && !isMachine) { closePanel(); return; }
@@ -629,10 +930,12 @@ canvas.addEventListener('mousedown', (e) => {
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 addEventListener('wheel', (e) => {
-  const f = e.deltaY < 0 ? 1.1 : 1 / 1.1;
-  camera.zoom = Math.min(2.6, Math.max(0.45, camera.zoom * f));
-  zoomEl.textContent = camera.zoom.toFixed(2) + 'x';
-}, { passive: true });
+  // pinch-zoom (Ctrl+wheel / trackpad-pinch) blokkeren: die zou de HELE browserpagina
+  // visueel zoomen → HUD/chat links afgesneden. Game-zoom werkt alleen met het muiswiel.
+  if (e.ctrlKey) { e.preventDefault(); return; }
+  const f = e.deltaY < 0 ? 1.09 : 1 / 1.09;
+  camera.tzoom = Math.min(4.5, Math.max(0.45, (camera.tzoom || camera.zoom) * f));
+}, { passive: false });
 
 function stopMine() {
   mineTarget = null;
@@ -642,10 +945,10 @@ function stopMine() {
 let lastInputSent = '';
 function sendInput() {
   let mx = 0, my = 0;
-  if (keys.KeyW || keys.ArrowUp) my -= 1;
-  if (keys.KeyS || keys.ArrowDown) my += 1;
-  if (keys.KeyA || keys.ArrowLeft) mx -= 1;
-  if (keys.KeyD || keys.ArrowRight) mx += 1;
+  if (keys[BINDS.up] || keys.ArrowUp) my -= 1;
+  if (keys[BINDS.down] || keys.ArrowDown) my += 1;
+  if (keys[BINDS.left] || keys.ArrowLeft) mx -= 1;
+  if (keys[BINDS.right] || keys.ArrowRight) mx += 1;
   const s = mx + ',' + my;
   if (s !== lastInputSent) { lastInputSent = s; send({ t: 'input', mx, my }); }
 }
@@ -676,10 +979,6 @@ function sendChat() {
   addChat('Jij', text);
   chatInput.value = '';
 }
-chatInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') sendChat();
-  e.stopPropagation();
-});
 // chat doorzichtig bij rust; helder + actief wanneer het inputveld focus heeft
 const chatEl = document.getElementById('chat');
 chatInput.addEventListener('focus', () => chatEl.classList.add('active'));
@@ -814,13 +1113,24 @@ function draw() {
   if (self) {
     self.x += (self.tx - self.x) * Math.min(1, dt * 12);
     self.y += (self.ty - self.y) * Math.min(1, dt * 12);
-    camera.x += (self.x - camera.x) * Math.min(1, dt * 5);
-    camera.y += (self.y - camera.y) * Math.min(1, dt * 5);
+    // zoom-afhankelijke verankering: zoomb volgt de speler, zoomb volgt het wereldmidden;
+    // vloeiende overgang zodat uitzoomen de hele layout toont en inzoomen soepel op de speler komt
+    const z = camera.zoom;
+    const follow = Math.min(1, Math.max(0, (z - 0.45) / (1.15 - 0.45)));
+    const ax = self.x * follow + (world ? world.w / 2 : self.x) * (1 - follow);
+    const ay = self.y * follow + (world ? world.h / 2 : self.y) * (1 - follow);
+    camera.x += (ax - camera.x) * Math.min(1, dt * 5);
+    camera.y += (ay - camera.y) * Math.min(1, dt * 5);
   }
   for (const p of players.values()) {
     p.x += (p.tx - p.x) * Math.min(1, dt * 12);
     p.y += (p.ty - p.y) * Math.min(1, dt * 12);
   }
+
+  // smooth zoom: ease naar het doelzoomniveau
+  camera.zoom += (camera.tzoom - camera.zoom) * Math.min(1, dt * 14);
+  if (Math.abs(camera.tzoom - camera.zoom) < 0.001) camera.zoom = camera.tzoom;
+  zoomEl.textContent = camera.zoom.toFixed(2) + 'x';
 
   const ts = TILE * camera.zoom;
   const { x: cx, y: cy } = camera;
@@ -916,10 +1226,10 @@ function draw() {
   if (placing) {
     const gx = mouse.tileX, gy = mouse.tileY;
     if (gx >= 0 && gy >= 0 && gx < world.w && gy < world.h) {
-      const ok = placeValid(placing.type, gx, gy);
+      const ok = placeValid(placing.type, gx, gy, placing.rot);
       drawBuilding({ type: placing.type, x: gx, y: gy, rot: placing.rot }, cx, cy, ts, true, ok);
       // rood/groen kader over de footprint
-      for (const [fx, fy] of footprint(placing.type, gx, gy)) {
+      for (const [fx, fy] of footprint(placing.type, gx, gy, placing.rot)) {
         const sx = (fx + 0.5 - cx) * ts + innerWidth / 2;
         const sy = (fy + 0.5 - cy) * ts + innerHeight / 2;
         ctx.strokeStyle = ok ? 'rgba(90,220,120,.9)' : 'rgba(230,80,80,.9)';
@@ -1061,7 +1371,8 @@ function buildHotbar() {
   if (!bar) return;
   bar.innerHTML = '';
   hotbarEls.length = 0;
-  const order = ['miner', 'chest', 'inserter', 'belt', 'oven', 'autocrafter'];
+  const order = BUILD_ORDER;
+  const keyLabels = BINDS.hot.map(keyName);
   order.forEach((type, i) => {
     const def = BUILD_DEFS[type];
     const el = document.createElement('div');
@@ -1069,7 +1380,7 @@ function buildHotbar() {
     el.dataset.type = type;
     el.innerHTML =
       `<div class="hb-icon">${def.icon}</div>` +
-      `<span class="hb-key">${i + 1}</span>` +
+      `<span class="hb-key">${keyLabels[i]}</span>` +
       `<span class="hb-rot"></span>`;
     el.title = def.name;
     el.addEventListener('mousedown', (e) => {
@@ -1174,17 +1485,33 @@ function openBuilding(b) {
   panelTitleEl.textContent =
     b.type === 'chest' ? '📦 Kist' :
     b.type === 'oven' ? '🔥 Oven' :
-    b.type === 'autocrafter' ? '🏭 Autocrafter' : '⛏️ Miner (interne buffer)';
+    b.type === 'autocrafter' ? '🏭 Autocrafter' :
+    b.type === 'boiler' ? '♨️ Boiler' :
+    b.type === 'generator' ? '⚡ Stoomgenerator' :
+    b.type === 'pole' ? '🗼 Stroompaal' :
+    b.type === 'pump' ? '💧 Waterpomp' : '⛏️ Miner (interne buffer)';
   if (acRecipeRow && acRecipeRow.parentNode) acRecipeRow.remove();
   acRecipeEls.clear();
   acLastSlotCount = -1;
   if (b.type === 'autocrafter') buildAcRecipeRow(b);
   const labels = b.type === 'oven' ? ['⬇ erts in', '⬇ kool in', '⬆ staaf uit']
+    : b.type === 'boiler' ? ['⬇ kool in']
     : b.type === 'autocrafter' ? acSlotLabels(b) : null;
-  buildPanelSlots(b.type === 'chest' ? 16 : b.type === 'oven' ? 3 : b.type === 'autocrafter' ? acSlotCount(b) : 1, labels);
+  buildPanelSlots(b.type === 'chest' ? 16
+    : b.type === 'oven' ? 3
+    : b.type === 'boiler' ? 1
+    : b.type === 'generator' ? 0
+    : b.type === 'autocrafter' ? acSlotCount(b)
+    : 1, labels);
   acLastSlotCount = panelSlots.length;
   if (legendEl) {
-    legendEl.textContent = b.type === 'oven' ? 'erts + kool → staaf · 1 per 2 s' : '';
+    legendEl.textContent =
+      b.type === 'oven' ? 'erts + kool → staaf · 1 per 2 s' :
+      b.type === 'boiler' ? 'koppelt automatisch aan aangesloten buizen: blauw = water in · wit = stoom uit · grijs = leeg · 1 water + 1 kool → 10 stoom/s' :
+      b.type === 'generator' ? 'koppelt automatisch aan aangesloten buizen: wit = stoom in · grijs = leeg · 5 stoom/s → energie · moet in paal-aura staan' :
+      b.type === 'pole' ? 'aura 5×5 · aangrenzende palen = één net' :
+      b.type === 'pump' ? '2 water/s → pijpen op de landzijde' :
+      '';
     legendEl.hidden = b.type === 'chest' || b.type === 'miner';
   }
   if (panelEl) panelEl.hidden = false;
@@ -1219,6 +1546,10 @@ function renderPanel() {
       b.out || null,
     ] :
     b.type === 'autocrafter' ? [...(b.ac ? b.ac.inputs : []), b.ac ? b.ac.out : null] :
+    b.type === 'boiler' ? [
+      b.fuel > 0 ? { id: 'coal', n: b.fuel } : null,
+    ] :
+    b.type === 'generator' ? [] :
     (b.store ? [b.store] : [null]);
   // autocrafter-paneel: recept-knoppen + voortgang bijwerken
   if (b.type === 'autocrafter') {
@@ -1233,6 +1564,24 @@ function renderPanel() {
         legendEl.textContent = 'kies een recept om te starten';
         legendEl.hidden = false;
       }
+    }
+  }
+  // boiler/generator/paal: net-status in de legenda
+  if (legendEl && !legendEl.hidden) {
+    if (b.type === 'generator') {
+      legendEl.textContent = `stoombuffer: ${Math.floor(b.steam || 0)} · ` + (b.net == null
+        ? 'geen stroompaal in aura — levert niks op'
+        : `net: ${netEnergy[b.net] || 0} energie opgeslagen`);
+    } else if (b.type === 'pole') {
+      legendEl.textContent = b.net == null
+        ? 'geen net' : `net: ${netEnergy[b.net] || 0} energie opgeslagen`;
+    } else if (b.type === 'boiler') {
+      const pct = b.prog > 0 ? ` · ${Math.floor(Math.min(1, b.prog / 1000) * 100)}%` : '';
+      legendEl.textContent = `water: ${Math.floor(b.water || 0)} · stoombuffer: ${b.out ? Math.floor(b.out.n) : 0}` + pct;
+    } else if (POWER_CONSUMERS.has(b.type)) {
+      legendEl.textContent = b.net == null
+        ? '⚡ geen stroom — geen paal in de buurt (max 2 tegels)'
+        : `⚡ net: ${netEnergy[b.net] || 0} energie opgeslagen`;
     }
   }
   const n = panelSlots.length;
@@ -1354,6 +1703,63 @@ function start() {
 document.getElementById('joinBtn').addEventListener('click', start);
 document.getElementById('nameInput').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') start();
+});
+
+// ---------------- menu links onder: naam + controls (keybinds)
+const bindPanel = document.getElementById('bindPanel');
+const bindList = document.getElementById('bindList');
+let rebindKey = null; // target in opname, bijv. 'up' of 'hot:3'
+
+function renderBindList() {
+  bindList.innerHTML = '';
+  for (const [target, label] of bindTargets()) {
+    const row = document.createElement('div');
+    row.className = 'bindRow';
+    const lab = document.createElement('span');
+    lab.textContent = label;
+    const k = document.createElement('span');
+    k.className = 'bindKey' + (rebindKey === target ? ' listen' : '');
+    k.textContent = rebindKey === target ? '…druk op een toets' : keyName(bindCodeFor(target));
+    k.title = 'Klik om te wijzigen';
+    k.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      if (rebindKey) return;
+      rebindKey = target;
+      renderBindList();
+    });
+    row.appendChild(lab); row.appendChild(k);
+    bindList.appendChild(row);
+  }
+}
+function doRebind(e) {
+  e.preventDefault(); e.stopPropagation();
+  if (e.code === 'Escape') { rebindKey = null; renderBindList(); return; }
+  if (e.code === BINDS.chat) { rebindKey = null; renderBindList(); return; } // chat-toets niet als bind gebruiken
+  const code = e.code;
+  for (const [t, label] of bindTargets()) {
+    if (t !== rebindKey && bindCodeFor(t) === code) {
+      toast('Toets al in gebruik voor: ' + label);
+      return;
+    }
+  }
+  if (rebindKey.startsWith('hot:')) BINDS.hot[+rebindKey.slice(4)] = code;
+  else BINDS[rebindKey] = code;
+  saveBinds();
+  rebindKey = null;
+  renderBindList(); updateHotbar();
+}
+
+document.getElementById('controlsBtn').addEventListener('click', () => {
+  bindPanel.hidden = !bindPanel.hidden;
+  if (!bindPanel.hidden) { rebindKey = null; renderBindList(); }
+});
+document.getElementById('bindClose').addEventListener('click', () => {
+  bindPanel.hidden = true; rebindKey = null; renderBindList();
+});
+document.getElementById('bindReset').addEventListener('click', () => {
+  BINDS = { ...DEFAULT_BINDS, hot: [...DEFAULT_BINDS.hot] };
+  saveBinds(); rebindKey = null;
+  renderBindList(); updateHotbar();
 });
 
 requestAnimationFrame(draw);

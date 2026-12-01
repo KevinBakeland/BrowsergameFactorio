@@ -1,15 +1,76 @@
 # Fabriek.io — werknotities
 
 ## Project
-Multiplayer Factorio-achtje, Node (express + ws). Server-geautoriseerd, 20 TPS. Map 60x45.
+Multiplayer Factorio-achtje, Node (express + ws). Server-geautoriseerd, 20 TPS. Map 120x90 (sinds 2026-11-27, was 60x45).
+
+## Sessie: map verdubbelen + resources spreiden (2026-11-27, user)
+**Doel (user):** "maak de wereld dubbel zo groot maar de resource spawns blijven hetzelfde zodat ze niet overal zijn en wat meer gespreid over de map". Plan goedgekeurd via askQuestions (water: zelfde visuele grootte).
+**Aanpassingen (alleen `server/world.js`; server+client lezen w/h dynamisch, geen andere bestanden nodig):**
+- `MAP_W/MAP_H` 60×45 → **120×90** (4× oppervlakte).
+- Water-noise frequentie schaalt mee met mapgrootte (`0.08 * (MAP_W/60)` / `* (MAP_H/45)`) → meren/beekjes houden dezelfde visuele grootte.
+- Resource-bulten: **aantal (6–9 per resource) en straal (2.5–7) ongewijzigd**, maar centra nu via **rejection sampling**: min. `MIN_FIELD_DIST=15` tegels tussen centra, 50 retries, fallback willekeurig. Start-erts rond spawn ongewijzigd.
+**Geverifieerd (seed 1337, node-script + browser):**
+- 120×90, tiles.length=10800, spawn (60,45)=midden. Tegels: gras 8789, water 1843 (≈17%), erts 168 (16800 eenheden).
+- Velden per resource: steen 9, kolen 8, koper 7, ijzer 6 → totaal 30 (was op de kleine map relatief veel dichter).
+- Screenshot 0.45x: velden goed gespreid over het zichtbare gebied, watergrootte consistent.
+- NB: bij zoom 0.45 (viewport ≈73×46 tiles) is nu NIET meer de hele map zichtbaar (was wél bij 60×45) — verwachte consequentie, niet een bug.
+
+## Sessie: snellere speler + grotere vijvers + tick-drift bug (2026-11-27, user)
+**Doel (user):** "character een beetje sneller omdat de map groter is en water wat minder spawn, en als het spawn, grote vijvers en niet bv 3 tiles".
+**Aanpassingen:**
+- `server/index.js`: `PLAYER_SPEED` 4.2 → **5.2** (tegels/s).
+- `server/world.js` water-gen: frequentie `0.08*(MAP_W/60)` → **`0.04*(MAP_W/60)`** (lager = grotere vormen), octaven 4 → **3** (minder kleine details), drempel 0.36 → **0.30** → resultaat **8.7% water** (was 17%), in **14 samenhangende vijvers van 7–319 tegels** (grootste 319; geen 3-tile poeltjes meer).
+- `server/index.js` **TICK-DRIFT BUG (zelf ontdekt, user-vraag was "waarom loopt het niet sneller?")**: `setInterval(tick, 50)` drift per tick uit met de tick-duur zelf (~6 ms) → effectief ~56.5 ms/tick = **17.7 TPS** → speler deed ~4.3 tiles/s in plaats van 5.2. Fix: **driftvrije rooster-scheduler** (IIFE): `t0=Date.now(); tick(); grid = t0 - t0%TICK_MS; setTimeout(loop, max(0, grid + TICK_MS - Date.now()))`.
+  - OORSPRONKELIJK BEGRENZE FOUT IN DIE FIX: `next = grid + TICK_MS - (Date.now()-t0)` → absolute epoch-tijd als setTimeout-duur → `TimeoutOverflowWarning` + 1ms-loop (50× snellere simulatie). Ontdekt via een Node-ws-test (27 pos/s + overvloedige `TimeoutOverflowWarning`-log), gefixt naar `grid + TICK_MS - Date.now()`.
+**Geverifieerd:**
+- `node --check` server+client OK.
+- Tickrate: Node-ws-test (`_ticktest.js`, losse client) → pos-per-second: **20 / 40 / 60** (exact 20 TPS, was 17.7).
+- Snelheid: browser, 2 s rechtop lopen op open gras → **5.02 tiles/s** (doel 5.2; verschil = meet-rondtrek van evaluate-laten, acceptabel; was 4.28–4.43 met drift).
+- Screenshot 0.45x: 3 grote meren + verspreide erts-velden, oogt correct.
+**Nog niet getest (user test zelf):**
+- Langdurige loop zonder drift (of scheduler over min/uren stabiel blijft).
+- Meerdere spelers + machines tegelijk (tick-duur stijgt → scheduler moet meeblijven).
+- `node --check` client + server OK (al gesproken).
+
+## Git
+- Repo: https://github.com/KevinBakeland/BrowsergameFactorio (remote `origin`, branch `master`).
+- Eerste commit `eef0ca9` (2026-11-18): autocrafter-versie (server+client), 15 bestanden. `.gitignore` = `node_modules/`. `agents/` is leeg en staat dus niet in git.
 
 ## Draaien
 - Server: `node server/index.js` (vanuit de fabriek-map) → http://localhost:3000. Na wijzigingen aan server-code: herstarten verplicht (oude terminal killen, command opnieuw).
 - Testserver (ws-tests): `$env:PORT='3001'; node server/_testserver.js` (heeft `testgive`-cheat; port 3001 zodat productie op 3000 ongestoord blijft).
 
+## Sessie: generator meer stroom + orphan-net bug (2026-11-25, user)
+**Doel (user):** "de stoom generator meer stroom moet maken" → `GEN_RATE` 3→5 (server/index.js). Client-legenda "5 stoom/s → energie" aangepast.
+
+**Gefixt deze sessie (server/index.js):**
+- **ORPHAN-NET bij paal-sloop:** demolish-handler riep `rebuildNets()` TERWIJL de paal nog in `buildings` stond (delete stond eronder) → net werd herbouwd + generator opnieuw gekoppeld, paal verdween daarna → net bleef bestaan en de generator bleef laden op een verweesd net (geen paal). **Fix:** eerst `buildings.delete` + `bById.delete` (incl. chest/miner/belt/oven/autocrafter/boiler-drop), DAARNA `rebuildNets()`.
+- **nets-sync altijd sturen:** `t:'nets'` ging nu ONCONDITIONEEL elke 500ms, ook met leeg `{}`, zodat de client een opgebroken net verget (`netEnergy`→`{}`). Was voorheen alleen bij verandering.
+
+**Geverifieerd (browser + server-log):**
+- Volledige keten gepoold: pomp(50,28)→waterpijp(51,28)→boiler(52,27, 2×2)→stoompijp(54,27)→generator(55,25, 2×6 rot1)→paal(54,26). `node --check` server+client OK.
+- **Generator laadt net met GEN_RATE=5:** server-log toonde net steady-climb (bv. 160→211 in 11 s ≈ 4,5–5/s; boiler levert 10 stoom/s = ruim genoeg). Generator steam-buffer pind op `GEN_STEAM_CAP=20` (expected — buffer is vol, consume=5/s).
+- **Paal-sloop net leeg (de bug):** paal gesloopt → client `netEnergy`=`{}` EN server-log `netten=[], palen=[]`; generator `net=null`, geen nieuwe energie. Vóór de fix bleef het net bestaan en groeien.
+
+**Gotchas (leerzame vastlopers deze sessie):**
+- `buildingsById` is een **Map** → `.get(id)`.
+- Speler-positie betrouwbare via eigen `ws.addEventListener('message')` op `t:'pos'` → `window.__pos` (originale handler alleen voor `self`).
+- **Mijnen vereist stilstaande speler:** eerst `send({t:'input',mx:0,my:0})`, wacht, dan `send({t:'mine',x,y})`. Elke succesvolle mine → `mined` broadcast.
+- Speler kan "verdrift" (overshoot) naar wereldrand → placement faalt met "er staat een speler" als je op het footprint staat. Eerst checken via `window.__pos` vóór place.
+- Inventaris op client: **`self.inv.slots`** (array 16, each `{id,n}` of null) + `self.inv.cursor` — GEEN globale `inv`.
+- `run_playwright_code`: `page` is pre-declared (NIET `const page`). `setTimeout` is **niet gedefinieerd in de OUTER scope** → gebruik `page.waitForTimeout(ms)` (of `const sleep=(ms)=>page.waitForTimeout(ms)`); `setTimeout` WÉL oké binnen `page.evaluate`.
+- Server tick-loop kon vastvriezen (onbekende oorzaak) → herstarten lost het op.
+
+**Nog niet getest (user test zelf):**
+- Visuele ⚡-flikkering op machine zonder stroom (client).
+- Inserter-arm "vries" gedrag bij stroomloos.
+- Net leeg (energie=0) → verbruikers stoppen totdat generator weer laadt.
+- Waarom generator steam-buffer exact pind op 20 (boiler/pipe buffer-interplay) — laag prioriteit, niet nodig voor de ask.
+- Multiplayer: twee spelers tegelijk bouwen/place-conflicten.
+
 ## Stack / bestanden
 - `server/index.js` — autoritair. Constants: TICK_MS=50, MINE_SPEED=1.4/s, BELT_SPEED=1.6, INSERTER_CYCLE=250ms, MINER_CAP=64, CHEST_SLOTS=16, STACK_MAX=100. DIRS=[[1,0],[0,1],[-1,0],[0,-1]] (rot 0=rechts,1=omlaag,2=links,3=omhoog).
-- `server/world.js` — map generatie.
+- `server/world.js` — map generatie (MAP_W/MAP_H = 120×90; water-noise frequentie schaalt mee; erts-bultcentra min. 15 tegels uit elkaar).
 - `client/game.js` — canvas renderer + UI. TILE=32, rAF, camera lerp.
 - Tile codes: 0=gras, 1=water, 2=coal, 3=iron, 4=copper, 5=stone.
 
@@ -35,6 +96,19 @@ Multiplayer Factorio-achtje, Node (express + ws). Server-geautoriseerd, 20 TPS. 
 1. `buildAcRecipeRow`: `mkBtn` maakte knop maar **`acRecipeRow.appendChild(btn)` ontbrak** → rij leeg, geen knoppen. (PRINCIPALE oorzaak)
 2. `buildAcRecipeRow`: rij werd alleen ingevoegd als `!acRecipeRow`; na `.remove()` (closePanel) bleef variabeel naar gedetacht div wijzen → niet opnieuw in DOM. Fix: her-plaatsen als `parentNode` verschilt.
 - NB: `server/_actest.js` (oorspronkelijk scratch-testbestand) is tijdens debuggen overschreven met een ws-autocrafter-test; niet git-getracked, originele inhoud onherstelbaar.
+
+## Fase 8 (2026-11-24, user) — poortjes bevestigd + menu rechts onder + smooth zoom
+- **Poortjes (afgesloten)**: user bevestigde "de pijpen zien er goed uit" — poortje op exacte tegel-rand (niet midden van de zijkant), stub 0.16×ts overbrugt de 0.14×ts-spleet van de pipe-body (0.72×ts). Geen serverwijziging, puur client.
+- **Menu RECHTS ONDER** (index.html `#sideMenu`: `right:12px; bottom:12px;`, zichtbaar na join): alleen knop "⌨️ Controls" (speler-naam `#sideName` op verzoek van user VERWIJDERD) → `#bindPanel` (ook rechts: `right:12px; bottom:104px`). De besturingsbalk onderaan (`#controls` + `updateControlsBar`) is op verzoek van user VERWIJDERD.
+- **Keybinds** (game.js, boven de input-sectie): `BINDS` = {up,down,left,right,rotate,inv,craft,chat, hot[11]}; default WASD/R/I/C/Y + 1-0/Q. Opslag `localStorage 'fabriek_binds'`; klik op toets → volgende keydown = nieuwe bind (Esc annuleert; dubbele toets → toast; chat-toets niet als bind). `keyName()` vertaalt code→label; `bindTargets()` = rijen voor het panel.
+- Keydown-handler + `sendInput` + `buildHotbar` (keyLabels) gebruiken allemaal `BINDS`. Reset-knop in bindPanel → DEFAULT_BINDS.
+- **Smooth zoom + zoom-verankering**: `camera.tzoom` (target); wheel-stap 1.09, range nu **0.45–4.5** (was 0.35, daarna 0.6); easing in `draw()`: `zoom += (tzoom - zoom) * min(1, dt*14)`. Camera-verankering is zoom-afhankelijk: `follow = clamp((zoom - 0.45) / (1.15 - 0.45), 0, 1)` → doelpunt = speler×follow + wereldmidden×(1-follow), met bestaande dt*5-easing. Eiland: bij uitzoomen (zoom→0.45) schuift de camera vloeiend naar het wereldmidden (hele layout zichtbaar); inzoomen→1.15+ volgt de speler weer. User koos expliciet "huidig gedrag is ok" (cameras volgt de speler NIET altijd).
+- **Zoom-minima verlaagd 0.6→0.45** (2e vraag user: "beetje verder uitzoomen"): bij 0.45 is viewport ≈73×46 tiles ≥ wereld 60×45 → hele map zichtbaar. Geverifieerd: cam [30,22.5]=wereldmidden bij 0.45x; screenshot toont volledige map + HUD + hotbar.
+- **HUD-afkapping links — OORZAAK GEVONDEN (2026-11-24)**: de browserpagina stond op **pinch-zoom**: `visualViewport.scale = 1.062`, `offsetLeft = 34.7px` → heel de pagina (HUD+chat+canvas) visueel ~106% gezoomd en ~35px naar links verschoven → links afgesneden. DOM-metingen (getBoundingClientRect, scrollX, scrollWidth) lieten dit NIET zien (layout viewport bleef 1047px) — daarom onvindbaar. Pinch (trackpad of Ctrl+wiel) zet deze staat; `page.reload()` resette hem NIET, pas een volledige `page.goto()`. Fix: wheel-handler blokkeert nu `e.ctrlKey` (`e.preventDefault()`, `{passive:false}`) → browser-paginazoom via pinch/Ctrl+wiel is afgezet, game-zoom werkt alleen met muiswiel. Defensief: `overflow: clip` op html,body blijft staan. Geverifieerd: Ctrl+wiel (10×) → vvScale blijft 1.0, gameZoom ongewijzigd; HUD volledig zichtbaar op screenshot. Als de HUD weer afgesneden lijkt: check `visualViewport.scale/offsetLeft` EERST.
+- **Chat-bug gefixt**: `chatInput` had een keydown-listener met `e.stopPropagation()` → Escape (en elke andere toets) bereikte de window-handler NIET, dus Esc sloot de chat niet en game-toetsen werden niet afgevangen. Fix: die listener verwijderd (Enter/Escape staan in de window-handler); `chatInput.focus()` + `e.preventDefault()` bij openen zodat de open-toets niet als karakter wordt getypt; in de chat mag gewoon getypt worden (ook y/c/r/i).
+- Geverifieerd in browser (2026-11-24): balk weg, menu rechts onder (right=1035/winW=1047), Y opent chat leeg, "yocr ict" getypt, Esc blur, S beweegt 2.73 tiles, bindPanel rechts (19 rijen) en Esc sluit. `node --check` ok.
+- Geverifieerd (2e ronde, na zoom 0.45 + overflow:clip): fresh reload → 0.45x: hele wereld zichtbaar (viewport 73×46 tiles), cam=wereldmidden; 4.5x: HUD volledig (labels+titel zichtbaar, infoX=12), camera volgt speler (cam==player 37.83), 'd' beweegt (server-confirmed, x 29.6→37.8), FPS 96–120.
+- Geverifieerd (3e ronde, pinch-zoom fix): zoom in/out via wheel werkt soepel (0.45↔4.5, ook snelle flicks); Ctrl+wiel blokkeert (vvScale blijft 1.0); na `page.goto()` reset is HUD + chat volledig zichtbaar (screenshot bevestigd); `node --check` ok.
 
 ## Onlangs gefixt (deze sessie)
 - Badge `.craft-q` bleef altijd zichtbaar met "1" erop, ook na craft voltooid: **CSS `display: flex` overschreef het `hidden` attribuut**. Fix: `.craft-q[hidden] { display: none; }` in style.css.
@@ -64,6 +138,122 @@ Multiplayer Factorio-achtje, Node (express + ws). Server-geautoriseerd, 20 TPS. 
 - **Craft-queue (ws-test, testserver port 3001 + `testgive` cheat)**: 5× snels-klikken → 5 items, elk exact 1s (klaar op ~1.6/2.7/3.8/5.0/6.2s), badge telt mee 5→4→…→0, bar vult per item. **Fixes**: (1) `craftProg -= CRAFT_TIME` toegevoegd — zonder shiftten restant >= CRAFT_TIME en gingen resterende items per tick (50ms) weg; (2) `cqueue` nu ook na elk tick-klare item → badge verdween niet. Browser-doorloop (bar onder char, badges zichtbaar) = **niet getest, user test zelf**.
 - Testinfrastructure: `server/_testserver.js` (kopie index.js + `testgive` = 5 koperen staven; port via `\$env:PORT='3001'`), `server/_crafttimingtest.js` (ws-client die craft-queue logt). Beide ephemeral.
 - Server-meldingen: init = `t:'init'`, inventaris = `{t:'inv', inv:{slots,cursor}}` (NIEUW `m.inv.slots`).
+
+## Elektriciteit (GEÏMPLEMENTEERD, server+client, browser-gecheckt)
+5 nieuwe gebouwen: waterpomp, pijp, boiler, stoomgenerator, stroompaal. Server-authoritair.
+### Constants (server/index.js)
+`PUMP_RATE=5, BOILER_WATER_CAP=100, BOILER_CYCLE=1000, BOILER_OUT_CAP=100, GEN_STEAM_CAP=20, GEN_RATE=3, POLE_RADIUS=2, NET_POOL_CAP=1000, BOILER_FUEL='coal', ADJ8` (8-richtingen voor net-connectie).
+### Data
+- Items `water` + `steam` (RES-only, geen tile). Client `RES`/`ITEMS`/`CRAFT_UI`/`BUILD_DEFS` + hotbar (7=pomp,8=pijp,9=boiler,0=generator,Q=paal) toegevoegd.
+- Pijp: **omni-directioneel continue vloeistofmodel** — `b.water` + `b.steam` (floats, cap `PIPE_FLUID_CAP=100` per tegel). Geen richting/R, geen items. Diffusie per tick rijk→arm over aangesloten pijpen; helper `footprintNeighborPipes(b)` (omni-directionele buren van het footprint).
+- Pomp: `b.side` (0=land,1=water). Duwt `PUMP_RATE` water/s omni-directioneel naar alle aangesloten pijpen (verdeeld, `tickPump`).
+- Boiler: `{fuel,water,out,progress}` — 1 water + 1 coal → 10 stoom, cyclus 1s. Water in via aangesloten pijp; stoom uit via aangesloten pijp (ook naar de waterpijp als geen aparte).
+- Generator: `{steam,net,progress}` — trekt stoom uit aangesloten pijp, 5 stoom/s, laadt `net.energy`.
+- Net: `nets` Map (nextNetId). `rebuildNets()` (op plaatsing/sloop) groepeert palen via ADJ8 → één net per samenhangend geheel; elk net heeft `energy` (cap 1000) + `gens[]`. Generator laadt zijn `gen.net`. `t:'nets'` sync naar alle clients (max 1×/500ms) voor net-status in paneel.
+### 3 wijzigingen na eerste levering (2026-11-19, user)
+1. **Boiler → 2×2** (was 1×1).
+2. **Stoomgenerator → 2×6** (was 1×1). Rotatie: **even rot = 6 breed × 2 hoog (horizontaal), oneven rot = 2 breed × 6 hoog (verticaal)**. `footprint()` (server+client) draait dat per rot.
+3. **Pijp-animatie inhoud-stuurd, géén items als cirkels**: lege pijp = **geen animatie** (statisch). Pijp met water = **blauwe** streep die meestroomt. Pijp met stoom = **witte** streep. (Kleuren: water `rgba(90,170,255,.9)`, stoom `rgba(255,255,255,.85)`.)
+   - Server: `collectBeltItems()` stuurt nu **alleen band-items**; `water`/`steam` op pijpen gaan NIET meer in `items`. Tick stuurt belts-**altijd** (ook leeg) mét `pipes`-map = `{buildingId:{w,s}}` zodat client animatie start/stopt.
+   - Client: `drawBelts()` skippt `water`/`steam`. `pipeState` (per buildingId) stuurt de pijp-streep; `drawBuilding` pijp-branch toont streep alleen als `w||s`.
+- Server helpers voor grote footprints: `inFootprint(b,x,y)`, `fpCenter(b)` (centroid), `buildingOnTile` scannt ±6 ankers (2×2/2×6), `rebuildNets` + demolish-drop gebruiken `fpCenter`.
+### Pijp-rework: omni-directioneel continue vloeistof (2026-11-19, user — vervangt het gericht-itemmodel)
+3 user-eisen: (1) **stoom ging niet in de pijpen**, (2) **pijpen omni-directioneel** (richting onafhankelijk), (3) **pijp met water breken → NIET droppen**.
+- **Nieuw data-model:** pijp heeft `b.water` + `b.steam` (floats), cap `PIPE_FLUID_CAP=100`. **Geen `b.items[]`, geen richting/R.** Client rendert nooit items — alleen de streep uit `pipeState[id]={w,s}`.
+- **Nieuwe constants:** `PIPE_FLUID_CAP=100`, `PIPE_DIFFUSION=6.0` (diffusie-factor/tick, f≈0.3), `PIPE_TO_MACHINE=60` (per sec pomp→pijp & pijp→boiler/generator). *Balans-tuning 2026-11-23 (user):* meer doorvoer — `PUMP_RATE` 2→5, `PIPE_DIFFUSION` 2→6, `PIPE_TO_MACHINE` 20→60, `GEN_RATE` 5→3 (boiler levert nu 10 stoom/s vs. 3 stoom/s vraag, 1 boiler dekt ruim 1+ generator).
+- **Helper `footprintNeighborPipes(b)`:** unieke pijpen die aan ELKE tegel van het footprint van b aansluiten (4 dirs/tegel, dedup op id) → omni-directioneel, werkt voor 1×1 én 2×2/2×6.
+- **`tickPipes(dt)` = 3 fasen:** (1) boiler duwt stoom (`b.out`) naar aangesloten pijpen; (2) **diffusie** — per (pijp,pijp)-rand (alleen oost+zuid, dus elke rand 1×) vloeistof rijk→arm met `f=min(0.49, PIPE_DIFFUSION*dt)`; (3) afnemers — boiler trekt water, generator trekt stoom uit aangesloten pijpen.
+- **`tickPump(dt)`:** verdeelt `PUMP_RATE*dt` over alle aangesloten pijpen (continue).
+- **Exclusiviteit (2026-11-23, user):** een pijp draagt maar ÉÉN vloeistof tegelijk — zit er stoom in, kan er geen water in en omgekeerd (eerste vloeistof wint). Drempel `PIPE_EPS=0.1`: vloeistof boven deze waarde blokkeert de andere. Aangewend in fase 1 (boiler duwt stoom alleen in stoompijpen), diffusie (ontvangende pijp moet de vloeistof accepteren) én fase 3 (boiler trekt water alleen uit waterpijpen, generator stoom alleen uit stoompijpen); `tickPump` slaat stoompijpen over en verdeelt alleen over waterpijpen.
+- **Demolish:** pijp **dropt NIET** (alleen banden droppen). Kool in boiler alleen via inserter/handmatig (niet meer via pijp).
+- **belt-sync:** `pipeState[b.id] = { w: b.water>1e-6, s: b.steam>1e-6 }`; `collectBeltItems()` blijft band-only.
+- **Client:** `applyBuilding` pijp-init → `b.water=0; b.steam=0`. Geen renderwijziging nodig (streep is al inhoud-stuurd via `pipeState`).
+### Geverifieerd (browser + node --check beide 0)
+- `node --check` server+client OK.
+- Client `footprint()`: boiler=[4 tegels 2×2], generator rot0=[12 tegels 6breed×2hoog], rot1=[12 tegels 2breed×6hoog], pipe=[1].
+- `drawBuilding` boiler/generator(both rots)/pipe(water+steam states) → geen fout.
+- Live: boiler rendert 2×2, generator 2×6 horizontaal, lege pijp = statisch blauw vierkant. Server stuurt `belts` met `pipes:{id:{w,s}}` + belt-only `items`.
+### Nog niet getest (user test zelf)
+- Reële water-/stoom-doorvoer door pijpen + zichtbaarheid van de blauwe/witte meestromende streep in realtime.
+- **Omni-directioneel:** water/stoom verspreidt zich onafhankelijk van pijp-rotatie; branchings leiden in alle richtingen.
+- **Geen drop:** pijp met water/stoom slopen → niets valt op de grond.
+- Stoom uit boiler vult aangesloten pijp (witte streep) en bereikt generator ongeacht 2×2-boiler-positie.
+- **Exclusiviteit:** waterpijp en stoompijp die elkaar raken, doorvoeren elkaar NIET (geen menging).
+- Boiler→generator→paal complete keten (energie vult pool, paneel toont net-status).
+- Pomp op water-rand pompt water in pijp.
+
+## Fase 3c + 3d (2026-11-24, user) — vloeistof-lockdown + poortkoppeling
+3 eisen: (1) **geen vloeistof mag ooit vallen/te pakken/op te pakken** (water én stoom — verdampen); (2) **geen komma-getallen** in UI terwijl water vult; (3) **poorten gelijk met de buizen** — eerst geïmplementeerd als VASTE poorten (boiler: waterpoort rot-richting + stoompoort overkant; generator: beide eindjes lange as), **dezelfde dag door user aangepast**: machine koppelt automatisch aan ELKE aangesloten pijp (zie hieronder).
+### Automatische poortkoppeling (user: "de poorten gelijk zijn met de buizen")
+- Boiler/generator koppelen automatisch aan **alle aangesloten pijpen** — rotatie bepaalt geen poort meer (rotatie is alleen nog relevant voor de generator-vorm 6×2 vs 2×6).
+- **Helper `machinePipePorts(b)`:** geeft `[{pipe, d}]` voor alle aangesloten pijpen; `d` = richting VAN de pijp NAAR de machine (aangeliegend footprint-tegel). Richtingsboeking: `fs[d] -= push` (instroom), `fw[d]`/`fs[d] += pull` (uitstroom). Vervangt `portPipes(b, dir)`.
+### Vloeistof-lockdown
+- `dropworld`: `water`/`steam` op cursor → **niet dropbaar** (verdampen, cursor=0). `pickup`: water/steam items **niet op te pakken**. `demolish` boiler: alleen kool droppen (water+stoombuffer verdampen); generator stoombuffer dropt niet.
+- `grabFrom`: boiler alleen slot 0 (kool); generator: geen slots (`return`). `dropTo`: boiler alleen slot 0 + exact kool; generator: geen.
+### Geen komma-getallen
+- `bupdate` boiler: `fuel: Math.floor(b.fuel), water: Math.floor(b.water)` (integer sync). Client legenda's `Math.floor(b.water||0)` etc.
+### Client (game.js)
+- `drawBuilding(b,…,t=0)`. **Dynamische poortjes**: per zijde (0..3) × footprint-tegel `buildingAtTile(fx+px, fy+py)` scannen; poortje alleen op zijden waar écht een pijp aansluit. Boiler: blauw = water / wit = stoom / grijs = leeg. Generator: wit = stoom / grijs = leeg. Geen protocolwijziging — client berekent uit `buildings`-map + `pipeState`. Paneel-legenda's: "koppelt automatisch aan aangesloten buizen".
+- `openBuilding`: boiler 1 slot (kool), generator 0 slots. `renderPanel`: boiler slots=`[kool]`, generator `[]`, legenda's integer (water/stoombuffer/net).
+### Stroomrichting (client-animatie) — server bijhoudt per-tick stroom, stuurt `wd`/`sd`
+- `b.fw[d]`/`b.fs[d]` = netto uitstroom NAAR d (positief) / instroom VANUITS d (negatief), per tick. **Conventie: bron (pomp/boiler) boekt instroom IN de pijp aan de bron-richting (negatief); afnemer (boiler/generator) boekt uitstroom NAAR de machine (positief).** EMA `b.sw/b.ss` 0.85/0.15; dominante richting `b.fwd/b.fsd` (→ client `wd`/`sd`).
+- **Fix 1 (tickPump + fase 1):** `dirBetween(pipe, bron)` — bron is de pomp/boiler op `pipe - reisrichting` → `dirBetween(pipe, {x:fx,y:fy})` (pomp) / `dirBetween(pipe, {x: pipe.x - sdx, y: pipe.y - sdy})` (boiler).
+- **Fix 2 (boiler/generator-pull):** machine staat op `pipe − poortrichting` (pijp zit op de poort-kant) → `dirBetween(pipe, {x: pipe.x - wdx, y: pipe.y - wdy})` (boiler) / `… - gdx` (generator). Was `+` (verkeerd, wees vóór de machine).
+- **Fix 3 (`dom`):** abs-max ruis bij doorstroom (gelijk +Q uit/oost én −Q in/west) → per-AS teken: `h=arr[0]-arr[2]` (oost+), `v=arr[1]-arr[3]` (zuid+); dominante as op magnitude, teken → richting; drempel 0.004, else -1.
+### Pipetest (server/pipetest.js) — layout
+- Pomp (31,31) rot=2; pijpen (32/33/34,31) WATER; **boiler (35,31) rot=2** (waterpoort W → pijp 34, stoompoort O → pijp 37); pijpen (37/38,31) STEAM; **generator (39,31) rot=0** (6×2, poorten W+O). **Fixes:** boiler rot 0→2 (andere boiler-poten stonden op waterpijpen); generator (45,31)→(39,31) rot=0 (westpoort raakt pijp 38); `dropslot`-slot nu top-level `slot:0` (was nested in dst → NaN → stil geen-op).
+### Testresultaat (node server/pipetest.js, 8/8 PASS, zowel met vaste als met automatische poorten)
+- Waterlijn [0,0,0] = oost; stoomlijn [0,0] = oost. Boiler water 2→100 (20 kool verbruikt), boiler produceert stoom, gen stoom → 20 (cap). Waterlijn bevat NOOIT stoom (waterNet-bescherming). `dropslot` werkt (boiler kool=20).
+### Nog niet getest (user test zelf, browser)
+- Dynamische poortjes: op boiler.generator alleen zijden met een pijp getoond, gekleurd op inhoud (blauw/wit/grijs); verschijnt verdwijnt live bij plaatsing/sloop van een pijp.
+- Machine in willekeurige rotatie koppelt aan pijpen aan willekeurige zijden; keten van meerdere generators via gedeelde pijpen.
+- Geen vloeistof-drop bij sloop/loslaten/oppakken (verdampen). Gehele getallen in boilerpaneel tijdens vullen.
+- Stroomrichting-animatie wijst in de stroomrichting (niet meer willekeurig oost/west).
+
+## AKKOORD PLAN: Machines kosten elektriciteit (2026-11-24, user) — GEÏMPLEMENTEERD
+**Doel:** bepaalde machines kosten elektriciteit uit het stroomnet.
+
+Keuzes (gebruiker, via vraagronde):
+- **Verbruikers (verbruiken stroom):** ⛏️ miner, 🦾 inserter, 🏭 autocrafter. **Alle 1 energie/sec** ("laat het minder kosten").
+- **GEEN stroom (uitgesloten):** 💧 **waterpomp** (user: "de pomp ook geen elektriciteit mag gebruiken"), ➡️ loopband (expliciet user-verzoek), 🔥 oven + ♨️ boiler (verbranden kool), ⚡ stoomgenerator (levert stroom), stroompaal/kist/pijp (geen bedrijf).
+- **Aansluiting:** machine gebruikt het net van een stroompaal binnen `POLE_RADIUS=2` (Chebyshev, vanaf `fpCenter(b)`) — dezelfde regel als de generator. Geen paal in de buurt → `b.net=null` → geen stroom.
+- **Gedrag zonder stroom** (geen paal in aura OF leeg net): machine **stopt VOLLEDIG** + **flitsend ⚡-tekening** op de machine (client, rode badge, `Math.abs(Math.sin(t*5))` als fase, `b.id` als seed).
+  - Miner: `b.active=false`, `b.progress=0`, mineert niet.
+  - Inserter: bevriest waar-ie staat (`b.cool` wordt niet bijgewerkt).
+  - Autocrafter: pauzeert (progress blijft staan).
+  - Pomp: draait gewoon door (geen stroom nodig).
+
+Server (`server/index.js`) — geïmplementeerd:
+- Constanten: `POWER_CONSUMERS = Set(['miner','inserter','autocrafter'])`; `POWER_DRAIN = { miner:1, inserter:1, autocrafter:1 }` (energie/sec).
+- `makeBuilding`: `b.net=null` ook voor verbruikers.
+- `rebuildNets()`: generator-lus gegeneraliseerd → koppelt generators EN verbruikers aan paal-net in aura.
+- `tickPower(dt)` (nieuw): per verbruiker `b.powered = !!(net && net.energy>0)`; als aangeschakeld `net.energy -= POWER_DRAIN[b.type]*dt`. Draait in `tick()` VÓÓR de machine-lus.
+- Early-returns: `tickMiner` (`!b.powered → active=false,progress=0,return`), `tickInserter` (`!b.powered → return` vóór cool-decay), `tickAutocrafter` (`!b.powered → return`). **`tickPump`: géén power-check** (verbruikt geen stroom).
+- `bupdate`: `if (POWER_CONSUMERS.has(b.type)) m.net = b.net;`. `briefBuilding`: `o.net = b.net` voor verbruikers.
+- Place + Demolish handler: na `rebuildNets()` → `bupdate(nb)` voor alle generators+verbruikers (net-toewijzing kan veranderen).
+
+Client (`client/game.js`) — geïmplementeerd:
+- `const POWER_CONSUMERS = new Set(['miner','inserter','autocrafter'])` (spiegel server; géén pomp).
+- `drawPowerWarning(b,cx,cy,ts,t)` (nieuw): als `b.net==null` of leeg net → flitsende ⚡-badge (rode cirkel + geel ⚡) boven het footprint-midden. Geroepen uit `drawBuilding` bij verbruikers (`!ghost`).
+- `updateBuilding`: `if (POWER_CONSUMERS.has(b.type) && 'net' in m) b.net = m.net;`.
+- Paneel-legenda: verbruiker toont `⚡ net: X energie opgeslagen` of `⚡ geen stroom — geen paal in de buurt (max 2 tegels)`.
+
+Geverifieerd: `node --check` server+client OK (pomp-uitzondering).
+Nog niet getest (browser): miner zonder paal stopt+flitst; met paal+generator werkt; oven/boiler/band/pomp blijven zonder stroom draaien; demolish paal → stoppen terug.
+
+## AKKOORD PLAN: Elektriciteit (GEWEEKT → zie boven; oorspronkelijke keuzes)
+Keuzes (gebruiker):
+- **Verbruikers: voor nu GEEN**. Later krijgen autocrafter + inserter energieverbruik (continue 1 energie/sec tijdens werk; bij stroomtekort stopt de machine tot er weer stroom is + flikkerend ⚡-icoontje op de machine).
+- **Nieuwe gebouwen (5):**
+  1. **Waterpomp** 1×2: één helft OP een water-tegel, de andere op land. Moet op de rand van het water staan. 2 water/sec. Pompt water naar pijpen aangesloten op de LAND-helft (geen richting/R nodig; pijpen verbinden via hun eind, zoals bij banden).
+  2. **Pijp** 1×1, gericht (R draaien): vervoert `water` en `steam` exact zoals een loopband (BELT_SPEED, max 1 eenheid/tegel, verbinding via eindjes).
+  3. **Boiler** 1×1: 1 water (via pijp) + 1 kool (handmatig/inserter) → **10 stoom**, cyclus **1 sec**. Stoom naar pijp.
+  4. **Stoomgenerator** 1×1: trekt stoom uit aangesloten pijp, 1 stoom = 1 energie-eenheid, **5 stoom/sec → 5 energie/sec**. Moet binnen de aura van een stroompaal staan om het net te voeden.
+  5. **Stroompaal** 1×1: **5×5 tegels aura** (= straal 2 in alle richtingen, te bevestigen). Aangrenzende palen (8 richtingen) = één net. Machines binnen de aura van een paal gebruiken het net.
+- **Stroommodel:** elk net (samenhangend geheel palen) heeft een gezamenlijke energiepool (met cap, bv 1000). Generator laadt op, (later) verbruikers onttrekken.
+- **Items:** nieuwe `water` + `steam` (RES-namen, geen tegel; water alleen via pomp).
+- **Hotbar:** voor nu gewoon uitbreiden — toetsen 1-9,0 + Q (volgorde: miner, kist, inserter, band, oven, autocrafter, pomp, pijp, boiler, generator, paal). Later verdwijnt de bar → gebouwen craftbaar.
+- **UI:** generator/boiler/pomp krijgen visuele status (voortgang/brandstof) op de machine zelf; ⚡-flikkering bij stroomloze verbruiker. Net-status (energie in pool) tonen in HUD of paal-paneel.
 
 ## AKKOORD PLAN: Inserter 1-item + Oven (geakkoord 2026-07-22)
 Keuzes (gebruiker):
