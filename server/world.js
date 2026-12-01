@@ -1,22 +1,22 @@
 'use strict';
 
 // Deterministische wereldgeneratie voor Fabriek.io (fase 1).
-// De wereld bestaat uit een raster van tegels: gras, water en erts-velden
-// (kolen, ijzererts, kopererts, steen). Elke ertsteegel heeft 1 eenheid
-// die gevangen (gemined) kan worden door er op/naast te staan.
+// De wereld bestaat uit gras, water, ertsvelden en kapbare bomen.
 
 const MAP_W = 120;
 const MAP_H = 90;
 const TILE_ORE = 100; // eenheden per tegel — een ertsveld van bv. 4 tegels = 400 eenheden
 
 // tegelcodes
-const T = { GRASS: 0, WATER: 1, COAL: 2, IRON: 3, COPPER: 4, STONE: 5 };
+const T = { GRASS: 0, WATER: 1, COAL: 2, IRON: 3, COPPER: 4, STONE: 5, TREE: 6, OIL: 7 };
+const WOOD_PER_TREE = 4;
 
 const RES = {
   coal:   { code: T.COAL,   name: 'Kolen',     color: '#4a4a4a', dark: '#232323', light: '#787878' },
   iron:   { code: T.IRON,   name: 'IJzererts', color: '#96502c', dark: '#5e3018', light: '#cf8352' },
   copper: { code: T.COPPER, name: 'Kopererts', color: '#3f9b9b', dark: '#256e6e', light: '#84d8d8' },
   stone:  { code: T.STONE,  name: 'Steen',     color: '#9a9a92', dark: '#6f6f68', light: '#d0d0c6' },
+  wood:   { code: T.TREE,  name: 'Hout',      color: '#ad7443', dark: '#624128', light: '#e1ae70' },
   // smelt-producten (geen tegel; bestaan alleen als item in buffers/kisten)
   copper_ingot: { code: null, name: 'Koperen staaf', color: '#e08a4a', dark: '#8a4a24', light: '#ffb37a' },
   iron_ingot:   { code: null, name: 'IJzeren staaf', color: '#c0c0cc', dark: '#6f6f78', light: '#f0f0f5' },
@@ -62,6 +62,61 @@ function fbm(x, y, octaves) {
   return value / norm; // ~0..1
 }
 
+// Eén bos per regio. Binnen een bos wisselen dichte stukken en open plekken af.
+function addForests(seed, tiles, amount, patchOf, patches, spawn) {
+  const rand = mulberry32(seed ^ 0x4c79b70d);
+  const sector = 30;
+  for (let sy = 0; sy < MAP_H; sy += sector) {
+    for (let sx = 0; sx < MAP_W; sx += sector) {
+      const cx = sx + 9 + rand() * 12;
+      const cy = sy + 9 + rand() * 12;
+      const radius = 7 + rand() * 3;
+      for (let y = sy; y < Math.min(sy + sector, MAP_H); y++) {
+        for (let x = sx; x < Math.min(sx + sector, MAP_W); x++) {
+          const idx = y * MAP_W + x;
+          if (tiles[idx] !== T.GRASS || Math.hypot(x - spawn.x, y - spawn.y) < 10) continue;
+          const distance = Math.hypot(x - cx, (y - cy) * 1.15);
+          const edge = (valueNoise(x * 0.27 + cx, y * 0.27 + cy) - 0.5) * 6;
+          if (distance + edge > radius || rand() < 0.16) continue;
+          tiles[idx] = T.TREE;
+          amount[idx] = 1;
+          patchOf[idx] = patches.length;
+          patches.push({ res: 'wood', idxs: [idx], total: WOOD_PER_TREE, max: WOOD_PER_TREE });
+        }
+      }
+    }
+  }
+}
+
+function addOil(seed, tiles, spawn) {
+  const rand = mulberry32(seed ^ 0x352ab77c);
+  const deposits = {};
+  const stride = 30;
+  for (let sy = 0; sy < MAP_H; sy += stride) {
+    for (let sx = 0; sx < MAP_W; sx += stride) {
+      const candidates = [];
+      for (let y = sy + 3; y < Math.min(sy + stride - 3, MAP_H - 2); y++) {
+        for (let x = sx + 3; x < Math.min(sx + stride - 3, MAP_W - 2); x++) {
+          const index = y * MAP_W + x;
+          if (tiles[index] !== T.GRASS || Math.hypot(x - spawn.x, y - spawn.y) < 14) continue;
+          let clear = true;
+          for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              if (tiles[index + dy * MAP_W + dx] === T.WATER) clear = false;
+            }
+          }
+          if (clear) candidates.push(index);
+        }
+      }
+      if (!candidates.length) continue;
+      const index = candidates[Math.floor(rand() * candidates.length)];
+      tiles[index] = T.OIL;
+      deposits[index] = 18 + Math.floor(rand() * 15);
+    }
+  }
+  return deposits;
+}
+
 function generateWorld(seed) {
   const rand = mulberry32(seed);
   const tiles = new Array(MAP_W * MAP_H).fill(T.GRASS);
@@ -99,7 +154,7 @@ function generateWorld(seed) {
   //    alleen resources met een tegel-code (smelt-producten zoals ingots komen
   //    niet in de wereld; die bestaan alleen als item).
   const fields = [];
-  const resIds = Object.keys(RES).filter((id) => RES[id].code != null);
+  const resIds = Object.keys(RES).filter((id) => RES[id].code != null && RES[id].code !== T.TREE);
   // Bult-centra spreiden: een nieuw centrum mag minstens MIN_FIELD_DIST van
   // elk bestaande centrum staan (rejection sampling met retry-cap). Het aantal
   // bulten per resource blijft gelijk — op de grotere map liggen ze daardoor
@@ -193,6 +248,9 @@ function generateWorld(seed) {
     patches.push({ res, idxs, total, max: total });
   }
 
+  const oil = addOil(seed, tiles, spawn);
+  addForests(seed, tiles, amount, patchOf, patches, spawn);
+
   return {
     seed,
     w: MAP_W,
@@ -202,7 +260,8 @@ function generateWorld(seed) {
     spawn,
     patchOf,
     patches,
+    oil,
   };
 }
 
-module.exports = { generateWorld, MAP_W, MAP_H, T, RES, RES_COUNT: 4 };
+module.exports = { generateWorld, MAP_W, MAP_H, T, RES, RES_COUNT: 5 };

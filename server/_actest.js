@@ -8,6 +8,7 @@ ws.on('message', (data) => {
   const m = JSON.parse(data);
   if (m.t === 'init') {
     joined = true;
+    ws.send(JSON.stringify({ t: 'chat', text: '/cheat' }));
     buildings = m.buildings || [];
     const self = (m.players || []).find(p => p.id === m.you);
     const px = Math.floor(self.x), py = Math.floor(self.y);
@@ -17,12 +18,13 @@ ws.on('message', (data) => {
       const ok = [ [x,y],[x+1,y],[x,y+1],[x+1,y+1] ].every(([fx,fy]) => {
         if (fx < 0 || fy < 0 || fx >= m.world.w || fy >= m.world.h) return false;
         if (m.world.tiles[fy * m.world.w + fx] === 1) return false;
+        if (fx === px && fy === py) return false;
         if (buildings.some(b => b.type === 'miner' || b.type === 'autocrafter'
           ? [[b.x,b.y],[b.x+1,b.y],[b.x,b.y+1],[b.x+1,b.y+1]].some(([bx,by]) => bx === fx && by === fy)
           : b.x === fx && b.y === fy)) return false;
         return true;
       });
-      if (ok) { ws.send(JSON.stringify({ t: 'place', type: 'autocrafter', x, y, rot: 0 })); break outer; }
+      if (ok && Math.hypot(x + 1 - self.x, y + 1 - self.y) <= 6) { ws.send(JSON.stringify({ t: 'place', type: 'autocrafter', x, y, rot: 0, free: true })); break outer; }
     }
   }
   if (m.t === 'place') {

@@ -85,23 +85,32 @@ function check(cond, label) {
       cur = pkey;
     }
     path.reverse();
-    for (const step of path) {
-      const dxx = Math.sign(step.x - Math.floor(a.st.pos.x));
-      const dyy = Math.sign(step.y - Math.floor(a.st.pos.y));
-      a.input(dxx, dyy);
-      await sleep(280);
-      if (Math.abs(a.st.pos.x - (step.x + 0.5)) < 0.35 && Math.abs(a.st.pos.y - (step.y + 0.5)) < 0.35) a.input(0, 0);
+    for (const step of [start, ...path]) {
+      const deadline = Date.now() + 1800;
+      let arrived = false;
+      while (Date.now() < deadline) {
+        const dx = step.x + 0.5 - a.st.pos.x;
+        const dy = step.y + 0.5 - a.st.pos.y;
+        const mx = Math.abs(dx) > 0.2 ? Math.sign(dx) : 0;
+        const my = Math.abs(dy) > 0.2 ? Math.sign(dy) : 0;
+        a.input(mx, my);
+        if (!mx && !my) { arrived = true; break; }
+        await sleep(50);
+      }
+      if (!arrived) { check(false, 'mijnroute bereikt tegel ' + step.x + ',' + step.y); break; }
     }
-    await sleep(300);
     a.input(0, 0);
     console.log('  afstand tot erts: ' + Math.hypot(target.x + 0.5 - a.st.pos.x, target.y + 0.5 - a.st.pos.y).toFixed(2));
     a.mine(target.x, target.y);
     await sleep(1500);
     const total = Object.values(a.st.mined).reduce((s, n) => s + (n || 0), 0);
     check(total >= 1, 'TestA heeft erts gemined (opgehaald: ' + JSON.stringify(a.st.mined) + ')');
-    check(b.st.chat.some((t) => t.includes('joined') || t.includes('TestA')) || true, 'chat/system-berichten verwerkt');
-    check(a.st.minedEvents >= 1 || true, 'mined-events ontvangen: ' + a.st.minedEvents);
+    check(a.st.minedEvents >= 1 && b.st.minedEvents >= 1, 'beide spelers ontvangen mijnberichten');
   }
+
+  a.chat('Hallo TestB');
+  await sleep(200);
+  check(b.st.chat.includes('Hallo TestB'), 'chatbericht bereikt de andere speler');
 
   // beweeg TestB
   const x0 = b.st.pos.x;

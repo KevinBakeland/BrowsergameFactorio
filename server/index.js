@@ -9,7 +9,12 @@ const path = require('path');
 const express = require('express');
 const http = require('http');
 const { WebSocketServer } = require('ws');
-const { generateWorld, RES } = require('./world');
+const { generateWorld, RES, T } = require('./world');
+const BeltPath = require('../client/belt-paths');
+const Industry = require('../client/industry');
+const FluidIndustry = require('./fluid-industry');
+const { buildGamePrompt, gameHelp } = require('./game-help');
+const { SCIENCE, TECHNOLOGIES, REQUIRED_TECH, Research } = require('./research');
 
 const PORT = process.env.PORT || 3000;
 const SEED = process.env.WORLD_SEED ? Number(process.env.WORLD_SEED) : 1337;
@@ -32,48 +37,87 @@ const INSERTER_HOLD  = 500;      // ms: arm beweegt pak-kant → duw-kant (of te
 const INSERTER_RETRY = 200;      // ms: herhaal place-probe quando band vol is
 const OVEN_CYCLE = 2000;         // ms per gesmolten ingot (1 erts + 1 kool -> 1 ingot)
 const OVEN_OUT_CAP = 100;        // max ingot in het oven-output-slot
-const AC_CRAFT_TIME = 1000;      // ms per autocrafter-item (zelfde tempo als hand-craften)
 const AC_OUT_CAP = 100;          // max items in het autocrafter-outputslot
 // --- elektriciteit (geakkoord plan 2026-11-18)
 const PUMP_RATE = 5;             // water/sec die de waterpomp in de pijp duwt
 const BOILER_WATER_CAP = 100;    // waterbuffer in de boiler (via pijpen)
-const BOILER_CYCLE = 1000;       // ms: 1 water + 1 kool -> 10 stoom
+const BOILER_CYCLE = 1000;       // ms per cyclus
 const BOILER_OUT_CAP = 100;      // stoombuffer in de boiler (via pijpen)
 const GEN_STEAM_CAP = 20;        // stoombuffer in de stoomgenerator
 const GEN_RATE = 5;              // stoom/sec verbruikt -> energie/sec in het net
-const POLE_RADIUS = 2;           // stroompaal-aura: 5x5 tiles (Chebyshev <= 2)
 const NET_POOL_CAP = 1000;       // max energie per net
-const POWER_CONSUMERS = new Set(['miner', 'inserter', 'autocrafter']); // machines die stroom verbruiken (geen pomp!)
-const POWER_DRAIN = { miner: 1, inserter: 1, autocrafter: 1 };        // energie/sec per machine
+const POWER_DRAIN = { miner: 1, inserter: 1, autocrafter: 1, lab: 1, inserter_long: 1.5, inserter_fast: 2,
+  ...Object.fromEntries(Object.entries(Industry.buildings).filter(([, def]) => def.power).map(([id, def]) => [id, def.power])),
+};
+const POWER_CONSUMERS = new Set(Object.keys(POWER_DRAIN));
 const PIPE_FLUID_CAP = 100;      // max water EN stoom per pijptegel (continue model)
 const PIPE_DIFFUSION = 6.0;      // diffusie: vloeistof stroomt rijk->arm door het net
 const PIPE_TO_MACHINE = 60;      // water/stoom per sec pomp->pijp, pijp->boiler/generator
 const PIPE_EPS = 0.1;            // onder deze waarde is een pijp 'vrij' voor de andere vloeistof
-const ADJ8 = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
-// smelt-recipes: ertstegel -> ingot (1 erts + 1 kool)
-const SMELT = { copper: 'copper_ingot', iron: 'iron_ingot' };
-const OVEN_FUEL = 'coal';
-const BOILER_FUEL = OVEN_FUEL;   // boiler draait ook op kool
+const SMELT = {
+  copper: { output: 'copper_ingot', n: 1, ms: OVEN_CYCLE },
+  iron: { output: 'iron_ingot', n: 1, ms: OVEN_CYCLE },
+  stone: { output: 'stone_brick', n: 2, ms: 3200 },
+  iron_ingot: { output: 'steel_plate', n: 5, ms: 16000 },
+};
+const OVEN_TYPES = new Set(['oven', 'steel_furnace']);
+const INSERTERS = { inserter: { reach: 1, hold: INSERTER_HOLD }, inserter_long: { reach: 2, hold: 350 }, inserter_fast: { reach: 1, hold: 200 }, inserter_stack: { reach: 1, hold: 180, capacity: 4 } };
+const ASSEMBLERS = new Set(['autocrafter', 'assembler2']);
+const FUEL_COST = { coal: 1, wood: 2 };
+const FUEL_SLOT = { oven: 1, steel_furnace: 1, boiler: 0, car: 0 };
 // hand-crafting (direct, zonder machine): materialen uit je inventaris -> resultaat.
 // Data-gedreven: meer recepten = één regel hieronder.
 const CRAFT_TIME = 1000;      // ms per craft-item
 const CRAFT_QUEUE_MAX = 50;  // max items per craft-queue
+// Ingrediënten en aantallen voor de overeenkomstige gebouwen uit de Factorio-basisgame.
+const BUILD_RECIPES = {
+  miner:       { inputs: { basic_chip: 3, gear: 5, iron_ingot: 10 }, n: 1 },
+  chest:       { inputs: { wood: 2 }, n: 1 },
+  inserter:    { inputs: { basic_chip: 1, gear: 1, iron_ingot: 1 }, n: 1 },
+  belt:        { inputs: { iron_ingot: 1, gear: 1 }, n: 2 },
+  oven:        { inputs: { stone: 5 }, n: 1 },
+  autocrafter: { inputs: { basic_chip: 3, gear: 5, iron_ingot: 9 }, n: 1 },
+  pump:        { inputs: { pipe: 3, gear: 2 }, n: 1 },
+  pipe:        { inputs: { iron_ingot: 1 }, n: 1 },
+  boiler:      { inputs: { oven: 1, pipe: 4 }, n: 1 },
+  generator:   { inputs: { gear: 8, pipe: 5, iron_ingot: 10 }, n: 1 },
+  pole:        { inputs: { wood: 1, copper_wire: 2 }, n: 2 },
+  lab:         { inputs: { basic_chip: 10, gear: 10, belt: 4 }, n: 1, ms: 2000 },
+  inserter_long: { inputs: { gear: 1, iron_ingot: 1, inserter: 1 }, n: 1, ms: 500 },
+  inserter_fast: { inputs: { basic_chip: 2, iron_ingot: 2, inserter: 1 }, n: 1, ms: 500 },
+  underground: { inputs: { iron_ingot: 10, belt: 5 }, n: 2, ms: 1000 },
+  splitter:    { inputs: { basic_chip: 5, iron_ingot: 5, belt: 4 }, n: 1, ms: 1000 },
+  steel_furnace: { inputs: { steel_plate: 6, stone_brick: 10 }, n: 1, ms: 3000 },
+  ...Industry.buildings,
+};
 const CRAFT = {
   copper_wire: { inputs: { copper_ingot: 1 }, output: { id: 'copper_wire', n: 1 } },
   basic_chip:  { inputs: { iron_ingot: 1, copper_wire: 1 }, output: { id: 'basic_chip', n: 1 } },
   gear:        { inputs: { iron_ingot: 1 }, output: { id: 'gear', n: 2 } },
+  science_red: { inputs: { copper_ingot: 1, gear: 1 }, output: { id: 'science_red', n: 1 }, ms: 5000 },
+  science_green: { inputs: { inserter: 1, belt: 1 }, output: { id: 'science_green', n: 1 }, ms: 6000 },
+  ...Industry.components,
+  ...Object.fromEntries(Object.entries(BUILD_RECIPES).map(([id, { inputs, n = 1, ms }]) => [id, { inputs, output: { id, n }, ms }])),
 };
 const ITEM_NAMES = {
-  coal: 'kolen', iron: 'ijzererts', copper: 'kopererts', stone: 'steen',
+  coal: 'kolen', iron: 'ijzererts', copper: 'kopererts', stone: 'steen', wood: 'hout',
   copper_ingot: 'koperen staaf', iron_ingot: 'ijzeren staaf', copper_wire: 'koperdraad',
   basic_chip: 'basic chip', gear: 'tandwiel',
   water: 'water', steam: 'stoom',
+  science_red: 'rode science', science_green: 'groene science', stone_brick: 'baksteen', steel_plate: 'stalen plaat',
+  lab: 'onderzoekslab', inserter_long: 'long-handed inserter', inserter_fast: 'fast inserter',
+  underground: 'underground belt', splitter: 'splitter', steel_furnace: 'steel furnace',
+  ...Industry.names,
+  ...Object.fromEntries(Object.entries(Industry.buildings).map(([id, { name }]) => [id, name])),
+  miner: 'miner', chest: 'kist', inserter: 'inserter', belt: 'loopband', oven: 'oven', autocrafter: 'autocrafter',
+  pump: 'waterpomp', pipe: 'pijp', boiler: 'boiler', generator: 'stoomgenerator', pole: 'stroompaal',
 };
 const itemName = (id) => ITEM_NAMES[id] || id;
 const DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]]; // rot 0=rechts, 1=omlaag, 2=links, 3=omhoog
 
 const world = generateWorld(SEED);
-const { w: MAP_W, h: MAP_H, tiles, amount, spawn, patchOf, patches } = world;
+const { w: MAP_W, h: MAP_H, tiles, amount, spawn, patchOf, patches, oil } = world;
+const research = new Research();
 const patchTotal = patches.map((p) => p.total); // overgebleven eenheden per veld
 const tileAt = (x, y) => (x >= 0 && y >= 0 && x < MAP_W && y < MAP_H) ? tiles[y * MAP_W + x] : -1;
 const isWater = (x, y) => tileAt(x, y) === WATER;
@@ -81,16 +125,16 @@ const isWater = (x, y) => tileAt(x, y) === WATER;
 // ---------------------------------------------------------------- state
 let nextId = 1;
 const players = new Map(); // id -> player
+const playerColors = ['#efa456', '#5ed4b0', '#80a9f5', '#d999ec', '#e4d06b', '#ef827f', '#a8d574', '#63d2ed', '#f093c5', '#e4dfd4'];
 const droppedItems = new Map(); // id -> {id,res,n,x,y} (items op de grond)
-let nextDropId = 1;
+let nextItemId = 1;
 
 // --- machine-state
 const buildings = new Map(); // "x,y" -> building
 const bById = new Map();     // id -> building
 let nextBldId = 1;
-let nextBeltItemId = 1;
 
-// --- stroomnetten: netId -> { energy }; palen in 8-richtings-verbinding = 1 net
+// --- stroomnetten: palen binnen elkaars kabelbereik vormen één net
 const nets = new Map();
 let nextNetId = 1;
 let lastNetSync = 0;
@@ -100,7 +144,8 @@ let lastNetSync = 0;
 function rebuildNets() {
   nets.clear();
   nextNetId = 1;
-  const poles = [...buildings.values()].filter((b) => b.type === 'pole');
+  const poles = [...buildings.values()].filter((b) => Industry.poles[b.type]);
+  const centers = new Map(poles.map((pole) => [pole, fpCenter(pole)]));
   for (const pole of poles) pole.net = null;
   for (const pole of poles) {
     if (pole.net) continue;
@@ -109,9 +154,12 @@ function rebuildNets() {
     pole.net = netId;
     while (stack.length) {
       const cur = stack.pop();
-      for (const [dx, dy] of ADJ8) {
-        const nb = buildings.get(bkey(cur.x + dx, cur.y + dy));
-        if (nb && nb.type === 'pole' && !nb.net) { nb.net = netId; stack.push(nb); }
+      const [x, y] = centers.get(cur);
+      for (const nb of poles) {
+        if (nb.net) continue;
+        const [nx, ny] = centers.get(nb);
+        const reach = Math.min(Industry.poles[cur.type].reach, Industry.poles[nb.type].reach);
+        if (Math.hypot(nx - x, ny - y) <= reach) { nb.net = netId; stack.push(nb); }
       }
     }
     nets.set(netId, { energy: 0 });
@@ -122,8 +170,8 @@ function rebuildNets() {
     m.net = null;
     const [mcx, mcy] = fpCenter(m);
     for (const pole of poles) {
-      // Chebyshev-afstand MIDDEN machine <-> MIDDEN paaltegel (5x5 aura = straal 2)
-      if (pole.net && Math.max(Math.abs(mcx - (pole.x + 0.5)), Math.abs(mcy - (pole.y + 0.5))) <= POLE_RADIUS) {
+      const [px, py] = centers.get(pole);
+      if (Math.max(Math.abs(mcx - px), Math.abs(mcy - py)) <= Industry.poles[pole.type].coverage) {
         m.net = pole.net;
         break;
       }
@@ -157,17 +205,27 @@ function rebuildWaterNets() {
 
 function makePlayer(name, ws) {
   const id = nextId++;
+  const usedColors = new Set([...players.values()].map((player) => player.color));
+  let color = playerColors.find((candidate) => !usedColors.has(candidate));
+  for (let i = 0; !color; i++) {
+    const hue = (i * 137.508 + 15) % 360;
+    const candidate = `hsl(${hue}, 72%, ${i % 2 ? 68 : 54}%)`;
+    if (!usedColors.has(candidate)) color = candidate;
+  }
   const p = {
     id,
     name: String(name || `Speler${id}`).slice(0, 20),
+    color,
     x: spawn.x + (Math.random() - 0.5),
     y: spawn.y + (Math.random() - 0.5),
     mx: 0, my: 0,          // inrichting uit input
     mineTarget: null,     // {x,y} de geklikte tegel
     minePatch: null,      // id van het ertsveld dat gemined wordt
     mineProgress: 0,
-    inv: { slots: new Array(INV_SLOTS).fill(null), cursor: null },
+    inv: { slots: new Array(research.completed.has('toolbelt') ? INV_SLOTS + 10 : INV_SLOTS).fill(null), cursor: null },
     mining: false,
+    cheat: false,
+    car: null,
     craftQueue: [],   // rij van recept-ids (front = bezig)
     craftProg: 0,     // ms in het huidige item
     ws,
@@ -177,16 +235,20 @@ function makePlayer(name, ws) {
 }
 
 function playerBrief(p) {
-  return { id: p.id, name: p.name, x: p.x, y: p.y, mining: !!p.mineTarget, inv: p.inv };
+  return { id: p.id, name: p.name, color: p.color, x: p.x, y: p.y, mining: !!p.mineTarget, car: p.car, inv: p.inv };
 }
 
 // ---------------------------------------------------------------- machines
 function bkey(x, y) { return x + ',' + y; }
 
 function footprint(type, x, y, rot = 0) {
-  if (type === 'miner' || type === 'autocrafter') return [[x, y], [x + 1, y], [x, y + 1], [x + 1, y + 1]];
-  // boiler is 2x2
-  if (type === 'boiler') return [[x, y], [x + 1, y], [x, y + 1], [x + 1, y + 1]];
+  if (Industry.beltKind(type) === 'splitter') return [[x, y], [x + rot % 2, y + 1 - rot % 2]];
+  const size = Industry.buildings[type]?.size ?? (type === 'lab' ? 3 : (['miner', 'autocrafter', 'boiler', 'steel_furnace'].includes(type) ? 2 : 1));
+  if (size > 1) {
+    const fp = [];
+    for (let dy = 0; dy < size; dy++) for (let dx = 0; dx < size; dx++) fp.push([x + dx, y + dy]);
+    return fp;
+  }
   // stoomgenerator is 2x6: even rot = 6 breed x 2 hoog, oneven rot = 2 breed x 6 hoog
   if (type === 'generator') {
     const fp = [];
@@ -269,7 +331,8 @@ function buildingOnTile(x, y) {
 function bestPatchFor(fp) {
   const counts = new Map();
   for (const [fx, fy] of fp) {
-    const pid = tiles[fy * MAP_W + fx] > 1 ? patchOf[fy * MAP_W + fx] : -1;
+    const code = tileAt(fx, fy);
+    const pid = code > T.WATER && code !== T.TREE ? patchOf[fy * MAP_W + fx] : -1;
     if (pid >= 0 && patchTotal[pid] > 0) counts.set(pid, (counts.get(pid) || 0) + 1);
   }
   let best = -1, bn = 0;
@@ -294,11 +357,14 @@ function canPlace(type, x, y, rot = 0) {
     } else if (isWater(fx, fy)) {
       return { ok: false, msg: 'mag niet in het water' };
     }
+    if (tileAt(fx, fy) === T.OIL && type !== 'pumpjack') return { ok: false, msg: 'dit is een oliebron voor de pumpjack' };
+    if (tileAt(fx, fy) === T.TREE) return { ok: false, msg: 'kap eerst de boom' };
     if (buildingOnTile(fx, fy)) return { ok: false, msg: 'al bebouwd' };
     for (const q of players.values()) {
       if (Math.floor(q.x) === fx && Math.floor(q.y) === fy) return { ok: false, msg: 'er staat een speler' };
     }
   }
+  if (type === 'pumpjack' && tileAt(x + 1, y + 1) !== T.OIL) return { ok: false, msg: 'centreer de pumpjack op een oliebron' };
   if (type === 'miner' && bestPatchFor(footprint(type, x, y)) < 0) {
     return { ok: false, msg: 'een miner moet op erts staan' };
   }
@@ -307,22 +373,33 @@ function canPlace(type, x, y, rot = 0) {
 
 function makeBuilding(type, x, y, rot) {
   const b = { id: nextBldId++, type, x, y, rot };
+  if (type === 'car') Object.assign(b, { vx: x + .5, vy: y + .5, heading: rot * Math.PI / 2, fuel: 0, fuelId: null, burn: 0, driver: null });
   if (type === 'chest') b.storage = new Array(CHEST_SLOTS).fill(null);
   if (type === 'miner') { b.store = null; b.patch = -1; b.progress = 0; b.active = false; }
-  if (type === 'inserter') { b.cool = 0; b.buf = null; }
-  if (type === 'belt') b.items = [];
-  if (type === 'oven') { b.fuel = 0; b.ore = null; b.out = null; b.progress = 0; }
-  if (type === 'autocrafter') { b.recipe = null; b.inputs = []; b.out = null; b.progress = 0; }
+  if (INSERTERS[type]) { b.cool = 0; b.buf = null; }
+  const beltKind = Industry.beltKind(type);
+  if (beltKind === 'belt' || beltKind === 'underground') b.items = [];
+  if (beltKind === 'underground') b.exit = false;
+  if (beltKind === 'splitter') {
+    b.lanes = footprint(type, x, y, rot).map(([lx, ly]) => ({ x: lx, y: ly, rot, items: [] }));
+    b.nextLane = 0;
+  }
+  if (type === 'lab') b.science = SCIENCE.map((id) => ({ id, n: 0, charge: 0 }));
+  if (OVEN_TYPES.has(type)) { b.fuel = 0; b.fuelId = null; b.ore = null; b.out = null; b.progress = 0; }
+  if (FluidIndustry.types.has(type)) FluidIndustry.initialize(b);
+  if (type === 'pumpjack') b.oilRate = oil[(y + 1) * MAP_W + x + 1] || 0;
+  if (ASSEMBLERS.has(type)) { b.recipe = null; b.inputs = []; b.out = null; b.progress = 0; }
   if (type === 'pump') b.flow = 0;                     // tijdsaccu (2 water/s)
   if (type === 'pipe') {
+    b.oilFlow = {};
     b.water = 0; b.steam = 0;                           // continue vloeistof (omnidirectioneel)
     b.fw = [0, 0, 0, 0]; b.fs = [0, 0, 0, 0];           // per-tick netto uitstroom per richting
     b.sw = [0, 0, 0, 0]; b.ss = [0, 0, 0, 0];           // gladde (EMA) uitstroom per richting
     b.fwd = -1; b.fsd = -1;                             // dominante stroomrichting (water/stoom)
   }
-  if (type === 'boiler') { b.fuel = 0; b.water = 0; b.out = null; b.progress = 0; }
+  if (type === 'boiler') { b.fuel = 0; b.fuelId = null; b.water = 0; b.out = null; b.progress = 0; }
   if (type === 'generator') { b.steam = 0; b.net = null; b.progress = 0; b._fsteam = -1; }
-  if (type === 'pole' || POWER_CONSUMERS.has(type)) b.net = null;
+  if (Industry.poles[type] || POWER_CONSUMERS.has(type)) b.net = null;
   buildings.set(bkey(x, y), b);
   bById.set(b.id, b);
   return b;
@@ -330,30 +407,102 @@ function makeBuilding(type, x, y, rot) {
 
 function bupdate(b) {
   const m = { t: 'bupdate', id: b.id };
+  if (b.type === 'car') m.car = carState(b);
   if (b.type === 'chest') m.storage = b.storage;
   if (b.type === 'miner') m.store = b.store;
-  if (b.type === 'inserter') m.buf = b.buf;
-  if (b.type === 'oven') m.oven = { fuel: b.fuel, ore: b.ore, out: b.out };
-  if (b.type === 'autocrafter') m.ac = { prog: b.progress, recipe: b.recipe, inputs: b.inputs, out: b.out };
-  if (b.type === 'boiler') m.boiler = { fuel: Math.floor(b.fuel), water: Math.floor(b.water), out: b.out, prog: b.progress }; // vloeistofniveaus als gehele getallen (geen komma's in de UI)
+  if (INSERTERS[b.type]) m.buf = b.buf;
+  if (OVEN_TYPES.has(b.type)) m.oven = { fuel: b.fuel, fuelId: b.fuelId, ore: b.ore, out: b.out };
+  if (b.type === 'lab') m.science = b.science;
+  if (FluidIndustry.types.has(b.type)) m.industry = FluidIndustry.state(b);
+  if (ASSEMBLERS.has(b.type)) m.ac = { prog: b.progress, recipe: b.recipe, inputs: b.inputs, out: b.out };
+  if (b.type === 'boiler') m.boiler = { fuel: b.fuel, fuelId: b.fuelId, water: Math.floor(b.water), out: b.out, prog: b.progress }; // vloeistofniveaus als gehele getallen (geen komma's in de UI)
   if (b.type === 'generator') m.gen = { steam: Math.floor(b.steam), net: b.net };
   if (POWER_CONSUMERS.has(b.type)) m.net = b.net;
-  if (b.type === 'pole') m.pole = { net: b.net };
+  if (Industry.poles[b.type]) m.pole = { net: b.net };
   broadcast(m);
+}
+
+function beltLanes(b) {
+  if (Industry.beltKind(b.type) === 'splitter') return b.lanes;
+  return b.items ? [b] : [];
+}
+
+function beltLaneAt(b, x, y) {
+  if (!b) return null;
+  if (Industry.beltKind(b.type) === 'splitter') return b.lanes.find((lane) => lane.x === x && lane.y === y);
+  return b.items ? b : null;
+}
+
+function updateBeltPosition(lane, item, position) {
+  BeltPath.point(lane.rot, item.from, item.u, position);
+  item.x = lane.x + 0.5 + position.x;
+  item.y = lane.y + 0.5 + position.y;
+}
+
+function beltEntry(belt, from) {
+  if (Industry.beltKind(belt.type) !== 'belt') return belt.rot;
+  if (from != null) return from;
+  const inputs = BeltPath.inputs(belt, buildingOnTile);
+  return inputs.includes(belt.rot) ? belt.rot : inputs[0];
+}
+
+function feedBelt(b, x, y, item, from, tunnel = false) {
+  const lane = beltLaneAt(b, x, y);
+  if (!lane || lane.items.some((next) => next.u < BELT_GAP)) return false;
+  if (Industry.beltKind(b.type) === 'underground' && b.exit !== tunnel) return false;
+  if (from != null) {
+    if (Industry.beltKind(b.type) === 'belt' ? b.rot === (from + 2) % 4 : b.rot !== from) return false;
+  }
+  const next = { id: item.id, res: item.res, n: item.n, u: 0, from: beltEntry(b, from) };
+  updateBeltPosition(lane, next, {});
+  lane.items.push(next);
+  return true;
+}
+
+function tunnelExit(entrance) {
+  const [dx, dy] = DIRS[entrance.rot];
+  for (let distance = 1; distance <= (entrance.type === 'underground_fast' ? 7 : 5); distance++) {
+    const candidate = buildings.get(bkey(entrance.x + dx * distance, entrance.y + dy * distance));
+    if (candidate?.type === entrance.type && candidate.rot === entrance.rot) {
+      return candidate.exit ? { end: candidate, distance } : null;
+    }
+  }
+  return null;
+}
+
+function feedSplitterOutput(splitter, item, dx, dy) {
+  for (const index of [splitter.nextLane, 1 - splitter.nextLane]) {
+    const lane = splitter.lanes[index];
+    const x = lane.x + dx, y = lane.y + dy;
+    const outgoing = item.n === 1 ? item : { id: nextItemId, res: item.res, n: 1 };
+    if (feedBelt(buildingOnTile(x, y), x, y, outgoing, splitter.rot)) {
+      if (item.n > 1) nextItemId++;
+      splitter.nextLane = 1 - index;
+      return true;
+    }
+  }
+  return false;
 }
 
 function collectBeltItems() {
   const out = [];
   for (const b of buildings.values()) {
-    if (b.type !== 'belt') continue;
-    for (const it of b.items) out.push({ id: it.id, res: it.res, n: it.n, x: it.x, y: it.y });
+    for (const lane of beltLanes(b)) {
+      for (const it of lane.items) {
+        if (!it.tunnel) {
+          const item = { id: it.id, res: it.res, n: it.n, x: it.x, y: it.y };
+          if (Industry.beltKind(b.type) === 'belt') { item.bx = b.x; item.by = b.y; item.from = it.from ?? b.rot; }
+          out.push(item);
+        }
+      }
+    }
   }
   return out;
 }
 
 function dropGround(res, n, x, y) {
   const item = {
-    id: nextDropId++, res, n,
+    id: nextItemId++, res, n,
     x: clamp(x, 0.2, MAP_W - 0.2),
     y: clamp(y, 0.2, MAP_H - 0.2),
   };
@@ -363,15 +512,19 @@ function dropGround(res, n, x, y) {
 
 function briefBuilding(b) {
   const o = { id: b.id, type: b.type, x: b.x, y: b.y, rot: b.rot };
+  if (b.type === 'car') o.car = carState(b);
   if (b.type === 'chest') o.storage = b.storage;
   if (b.type === 'miner') { o.store = b.store; o.patch = b.patch; }
-  if (b.type === 'inserter') o.buf = b.buf;
-  if (b.type === 'oven') { o.fuel = b.fuel; o.ore = b.ore; o.out = b.out; }
-  if (b.type === 'autocrafter') { o.recipe = b.recipe; o.inputs = b.inputs; o.out = b.out; o.progress = b.progress; }
-  if (b.type === 'boiler') { o.fuel = b.fuel; o.water = b.water; o.out = b.out; o.progress = b.progress; }
+  if (INSERTERS[b.type]) o.buf = b.buf;
+  if (OVEN_TYPES.has(b.type)) { o.fuel = b.fuel; o.fuelId = b.fuelId; o.ore = b.ore; o.out = b.out; }
+  if (b.type === 'lab') o.science = b.science;
+  if (FluidIndustry.types.has(b.type)) o.industry = FluidIndustry.state(b);
+  if (Industry.beltKind(b.type) === 'underground') o.exit = b.exit;
+  if (ASSEMBLERS.has(b.type)) { o.recipe = b.recipe; o.inputs = b.inputs; o.out = b.out; o.progress = b.progress; }
+  if (b.type === 'boiler') { o.fuel = b.fuel; o.fuelId = b.fuelId; o.water = b.water; o.out = b.out; o.progress = b.progress; }
   if (b.type === 'generator') { o.steam = Math.floor(b.steam); o.net = b.net; }
   if (POWER_CONSUMERS.has(b.type)) o.net = b.net;
-  if (b.type === 'pole') o.net = b.net;
+  if (Industry.poles[b.type]) o.net = b.net;
   return o;
 }
 
@@ -384,6 +537,10 @@ const wss = new WebSocketServer({ server });
 function send(p, msg) {
   if (p.ws && p.ws.readyState === 1) p.ws.send(JSON.stringify(msg));
 }
+const help = gameHelp(buildGamePrompt({
+  recipes: CRAFT, technologies: TECHNOLOGIES, smelting: SMELT, processes: Industry.processes, names: ITEM_NAMES,
+}), send);
+
 function broadcast(msg, except) {
   const s = JSON.stringify(msg);
   for (const p of players.values()) {
@@ -404,7 +561,11 @@ wss.on('connection', (ws) => {
         send(player, {
           t: 'init',
           you: player.id,
-          world: { w: MAP_W, h: MAP_H, spawn, tiles: Array.from(tiles), amount: Array.from(amount), patches },
+          cheat: player.cheat,
+          recipes: CRAFT,
+          technologies: TECHNOLOGIES,
+          research: research.state(),
+          world: { w: MAP_W, h: MAP_H, spawn, tiles: Array.from(tiles), amount: Array.from(amount), patches, oil },
           players: [...players.values()].map(playerBrief),
           dropped: [...droppedItems.values()],
           buildings: [...buildings.values()].map(briefBuilding),
@@ -421,12 +582,15 @@ wss.on('connection', (ws) => {
         p.my = clamp(Math.round(msg.my || 0), -1, 1);
         break;
       }
+      case 'vehicle': {
+        if (p) toggleCar(p);
+        break;
+      }
       case 'mine': {
-        if (!p) return;
+        if (!p || p.car) return;
         const x = Math.floor(msg.x), y = Math.floor(msg.y);
         if (x === p.mineTarget?.x && y === p.mineTarget?.y) return;
-        const idx = y * MAP_W + x;
-        const pid = tiles[idx] > 1 ? patchOf[idx] : -1;
+        const pid = tileAt(x, y) > 1 ? patchOf[y * MAP_W + x] : -1;
         p.mineTarget = { x, y };
         p.minePatch = pid;
         p.mineProgress = 0;
@@ -443,10 +607,25 @@ wss.on('connection', (ws) => {
       }
       case 'chat': {
         if (!p) return;
-        const text = String(msg.text).slice(0, 200);
+        const raw = typeof msg.text === 'string' ? msg.text.trim() : '';
+        const aiCommand = /^\/ai(?:\s+([\s\S]+))?$/i.exec(raw);
+        if (aiCommand) {
+          if (aiCommand[1]) void help.ask(p, aiCommand[1]);
+          break;
+        }
+        const text = raw.slice(0, 200);
         if (!text) return;
+        if (/^\/\s*cheat$/i.test(text)) {
+          p.cheat = !p.cheat;
+          send(p, { t: 'cheat', enabled: p.cheat });
+          break;
+        }
         // zender heeft zijn bericht al lokaal in de chat gezet
         broadcast({ t: 'chat', from: p.name, text }, p);
+        break;
+      }
+      case 'ai': {
+        if (p) void help.ask(p, msg.text);
         break;
       }
       case 'grab': {
@@ -465,10 +644,10 @@ wss.on('connection', (ws) => {
         if (!p) return;
         const cur = p.inv.cursor;
         if (!cur) return;
-        if (cur.id === 'water' || cur.id === 'steam') { p.inv.cursor = null; sendInv(p); return; } // vloeistoffen verdampen — ze vallen nooit op de grond
+        if (Industry.liquids[cur.id]) { p.inv.cursor = null; sendInv(p); return; } // vloeistoffen verdampen — ze vallen nooit op de grond
         const a = Math.random() * Math.PI * 2;
         const item = {
-          id: nextDropId++, res: cur.id, n: cur.n,
+          id: nextItemId++, res: cur.id, n: cur.n,
           x: clamp(p.x + Math.cos(a) * 0.4, 0.2, MAP_W - 0.2),
           y: clamp(p.y + Math.sin(a) * 0.4, 0.2, MAP_H - 0.2),
         };
@@ -482,18 +661,18 @@ wss.on('connection', (ws) => {
         if (!p) return;
         const item = droppedItems.get(msg.id);
         if (!item) return;
-        if (item.res === 'water' || item.res === 'steam') return; // vloeistoffen worden niet opgepakt
+        if (Industry.liquids[item.res]) return; // vloeistoffen worden niet opgepakt
         if (Math.hypot(item.x - p.x, item.y - p.y) > MINE_RANGE + 0.3) return;
         const cap = freeCapacity(p.inv, item.res);
         if (cap <= 0) return;
         const take = Math.min(cap, item.n);
         addItem(p.inv, item.res, take);
         item.n -= take;
-        droppedItems.delete(msg.id);
         sendInv(p);
         if (item.n > 0) {
-          broadcast({ t: 'drop', item: { id: msg.id, res: item.res, n: item.n, x: item.x, y: item.y } });
+          broadcast({ t: 'drop', item });
         } else {
+          droppedItems.delete(item.id);
           broadcast({ t: 'pickup', id: msg.id, by: p.id });
         }
         break;
@@ -501,20 +680,32 @@ wss.on('connection', (ws) => {
       case 'place': {
         if (!p) return;
         const { type } = msg;
-        if (!['miner', 'chest', 'inserter', 'belt', 'oven', 'autocrafter', 'pump', 'pipe', 'boiler', 'generator', 'pole'].includes(type)) return;
+        if (!Object.prototype.hasOwnProperty.call(BUILD_RECIPES, type)) return;
+        const free = msg.free === true;
+        if (free ? !p.cheat : countItem(p, type) === 0) {
+          send(p, { t: 'perr', msg: free ? 'de bouwcheat staat uit' : `geen ${itemName(type)} in je inventaris` });
+          return;
+        }
         const x = Math.floor(msg.x), y = Math.floor(msg.y);
         const rot = ((Math.floor(msg.rot || 0) % 4) + 4) % 4;
+        if (!free && research.lockedBy(type)) { denyLockedRecipe(p, type); return; }
         const fp = footprint(type, x, y, rot);
         const inR = fp.some(([fx, fy]) => Math.hypot(fx + 0.5 - p.x, fy + 0.5 - p.y) <= BUILD_RANGE);
         if (!inR) { send(p, { t: 'perr', msg: 'te ver weg om te bouwen' }); return; }
         const chk = canPlace(type, x, y, rot);
         if (!chk.ok) { send(p, { t: 'perr', msg: chk.msg }); return; }
         const b = makeBuilding(type, x, y, rot);
+        if (Industry.beltKind(type) === 'underground') b.exit = msg.exit === true;
+        b.fromInventory = !free;
+        if (b.fromInventory) {
+          removeItem(p, type, 1);
+          sendInv(p);
+        }
         if (type === 'miner') b.patch = bestPatchFor(fp);
-        if (type === 'pole' || type === 'generator' || POWER_CONSUMERS.has(type)) {
+        if (Industry.poles[type] || type === 'generator' || POWER_CONSUMERS.has(type)) {
           rebuildNets();
           // net-toewijzing kan voor elke machine veranderen -> sync generators + verbruikers
-          for (const nb of buildings.values()) if (nb.type === 'generator' || POWER_CONSUMERS.has(nb.type)) bupdate(nb);
+          for (const nb of buildings.values()) if (Industry.poles[nb.type] || nb.type === 'generator' || POWER_CONSUMERS.has(nb.type)) bupdate(nb);
         }
         rebuildWaterNets();
         broadcast({ t: 'place', b: briefBuilding(b) });
@@ -525,6 +716,7 @@ wss.on('connection', (ws) => {
         const x = Math.floor(msg.x), y = Math.floor(msg.y);
         const b = buildingOnTile(x, y);
         if (!b) return;
+        if (b.type === 'car' && b.driver != null) { send(p, { t: 'perr', msg: 'er zit iemand in de auto' }); return; }
         if (Math.hypot(b.x + 0.5 - p.x, b.y + 0.5 - p.y) > BUILD_RANGE) {
           send(p, { t: 'perr', msg: 'te ver weg om te slopen' });
           return;
@@ -534,38 +726,59 @@ wss.on('connection', (ws) => {
         // blijft de generator laden op een verweesd net zonder paal.
         buildings.delete(bkey(b.x, b.y));
         bById.delete(b.id);
+        if (b.type === 'lab') {
+          const [sx, sy] = fpCenter(b);
+          for (const slot of b.science) if (slot.n > 0) dropGround(slot.id, slot.n, sx, sy);
+        }
+        if (b.fromInventory) {
+          storeOrDrop(p, b.type, 1);
+          sendInv(p);
+        }
+        if (b.type === 'car' && b.fuel > 0) dropGround(fuelType(b), b.fuel, b.vx, b.vy);
         if (b.type === 'chest') {
           for (const s of b.storage) if (s) dropGround(s.id, s.n, b.x + 0.5, b.y + 0.5);
         }
         if (b.type === 'miner' && b.store) dropGround(b.store.id, b.store.n, b.x + 0.5, b.y + 0.5);
-        if (b.type === 'belt') for (const it of b.items) dropGround(it.res, it.n, it.x, it.y); // pijp: vloeistof verdwijnt, geen drop
-        if (b.type === 'oven') {
-          if (b.fuel > 0) dropGround(OVEN_FUEL, b.fuel, b.x + 0.5, b.y + 0.5);
+        if (INSERTERS[b.type] && b.buf && !Industry.liquids[b.buf.res]) {
+          dropGround(b.buf.res, b.buf.n, b.x + 0.5, b.y + 0.5);
+        }
+        for (const lane of beltLanes(b)) {
+          for (const it of lane.items) dropGround(it.res, it.n, it.tunnel ? lane.x + 0.5 : it.x, it.tunnel ? lane.y + 0.5 : it.y);
+        }
+        if (OVEN_TYPES.has(b.type)) {
+          if (b.fuel > 0) dropGround(fuelType(b), b.fuel, b.x + 0.5, b.y + 0.5);
           if (b.ore) dropGround(b.ore.id, b.ore.n, b.x + 0.5, b.y + 0.5);
           if (b.out) dropGround(b.out.id, b.out.n, b.x + 0.5, b.y + 0.5);
         }
-        if (b.type === 'autocrafter') {
+        if (ASSEMBLERS.has(b.type) || FluidIndustry.types.has(b.type)) {
           for (const s of b.inputs) if (s && s.n > 0) dropGround(s.id, s.n, b.x + 0.5, b.y + 1.5);
           if (b.out) dropGround(b.out.id, b.out.n, b.x + 0.5, b.y + 1.5);
         }
         if (b.type === 'boiler') {
           const [bcx, bcy] = fpCenter(b);
-          if (b.fuel > 0) dropGround(BOILER_FUEL, b.fuel, bcx, bcy);
+          if (b.fuel > 0) dropGround(fuelType(b), b.fuel, bcx, bcy);
           // water + stoombuffer verdampen bij sloop — vloeistoffen droppen nooit
         }
         // generator: stoombuffer verdampen bij sloop — vloeistof drupt niet uit
-        if (b.type === 'pole' || b.type === 'generator' || POWER_CONSUMERS.has(b.type)) {
+        if (Industry.poles[b.type] || b.type === 'generator' || POWER_CONSUMERS.has(b.type)) {
           rebuildNets();
-          for (const nb of buildings.values()) if (nb.type === 'generator' || POWER_CONSUMERS.has(nb.type)) bupdate(nb);
+          for (const nb of buildings.values()) if (Industry.poles[nb.type] || nb.type === 'generator' || POWER_CONSUMERS.has(nb.type)) bupdate(nb);
         }
         rebuildWaterNets();
         broadcast({ t: 'remove', x: b.x, y: b.y, id: b.id });
         break;
       }
+      case 'research': {
+        if (!p) return;
+        if (research.change(msg.action, msg.id)) broadcastResearch();
+        else send(p, { t: 'perr', msg: 'dit onderzoek is niet beschikbaar' });
+        break;
+      }
       case 'craft': {
         if (!p) return;
-        const r = CRAFT[msg.id];
-        if (!r) return;
+        if (!Object.prototype.hasOwnProperty.call(CRAFT, msg.id)) return;
+        if (research.lockedBy(msg.id)) { denyLockedRecipe(p, msg.id); return; }
+        if (CRAFT[msg.id].machineOnly) { send(p, { t: 'perr', msg: 'dit recept vereist een autocrafter' }); return; }
         if (p.craftQueue.length >= CRAFT_QUEUE_MAX) { send(p, { t: 'perr', msg: 'craft-queue is vol (max 50)' }); return; }
         // controleer of de HELE queue (inclusief dit item) betaald kan worden
         const need = queueCost(p, msg.id);
@@ -578,25 +791,39 @@ wss.on('connection', (ws) => {
       }
       case 'cunqueue': {
         if (!p) return;
-        if (p.craftQueue.length === 0) return;
-        p.craftQueue.pop();
-        if (p.craftQueue.length === 0) p.craftProg = 0;
+        const index = p.craftQueue.lastIndexOf(msg.id);
+        if (index < 0) return;
+        p.craftQueue.splice(index, 1);
+        if (index === 0) p.craftProg = 0;
         send(p, { t: 'cqueue', counts: queueCounts(p) });
         break;
       }
       case 'acreceipt': { // autocrafter: geselecteerd recept wisselen (null = geen)
         if (!p) return;
         const b = bById.get(msg.id);
-        if (!b || b.type !== 'autocrafter') return;
-        const cx = b.x + 1, cy = b.y + 1; // midden van 2x2
-        if (Math.hypot(cx + 0.5 - p.x, cy + 0.5 - p.y) > BUILD_RANGE) { send(p, { t: 'perr', msg: 'te ver weg' }); return; }
-        if (msg.recipe !== null && !CRAFT[msg.recipe]) return;
+        if (!b || (!ASSEMBLERS.has(b.type) && !['oil_refinery', 'chemical_plant'].includes(b.type))) return;
+        const [cx, cy] = fpCenter(b);
+        if (Math.hypot(cx - p.x, cy - p.y) > BUILD_RANGE) { send(p, { t: 'perr', msg: 'te ver weg' }); return; }
+        if (msg.recipe === b.recipe) return;
+        const recipes = ASSEMBLERS.has(b.type) ? CRAFT : Industry.processes;
+        if (msg.recipe !== null && (!Object.prototype.hasOwnProperty.call(recipes, msg.recipe) || (recipes === Industry.processes && recipes[msg.recipe].machine !== b.type))) return;
+        if (msg.recipe && research.lockedBy(msg.recipe)) { denyLockedRecipe(p, msg.recipe); return; }
+        const materials = new Map(b.inputs.map(({ id, n }) => [id, n]));
         b.recipe = msg.recipe;
         b.progress = 0;
-        // in-slots = één slot per materiaal van het recept (oude materialen gaan weg)
-        b.inputs = msg.recipe
-          ? Object.keys(CRAFT[msg.recipe].inputs).map((id) => ({ id, n: 0 }))
-          : [];
+        b.inputs = [];
+        if (b.recipe) {
+          for (const id of Object.keys(recipes[b.recipe].inputs || {})) {
+            b.inputs.push({ id, n: materials.get(id) || 0 });
+            materials.delete(id);
+          }
+        }
+        if (materials.size) {
+          for (const [id, n] of materials) {
+            if (n > 0) storeOrDrop(p, id, n);
+          }
+          sendInv(p);
+        }
         bupdate(b);
         break;
       }
@@ -606,6 +833,8 @@ wss.on('connection', (ws) => {
   ws.on('close', () => {
     const p = ws.player;
     if (!p) return;
+    if (p.car) toggleCar(p);
+    help.disconnect(p);
     players.delete(p.id);
     broadcast({ t: 'leave', id: p.id });
     chatAll(`${p.name} verliet de fabriek`);
@@ -613,6 +842,14 @@ wss.on('connection', (ws) => {
 });
 
 // totaal aantal materialen dat de craft-queue nodig heeft (optioneel +1 nieuw item)
+function denyLockedRecipe(p, id) {
+  send(p, { t: 'perr', msg: `onderzoek eerst ${TECHNOLOGIES[REQUIRED_TECH[id]].name}` });
+}
+
+function broadcastResearch() {
+  broadcast({ t: 'research', state: research.state() });
+}
+
 function queueCounts(p) {
   const c = {};
   for (const id of p.craftQueue) c[id] = (c[id] || 0) + 1;
@@ -730,7 +967,42 @@ function dropToSlot(p, i) {
   }
 }
 
+function storeOrDrop(p, id, n) {
+  const put = Math.min(freeCapacity(p.inv, id), n);
+  if (put > 0) addItem(p.inv, id, put);
+  if (put < n) dropGround(id, n - put, p.x, p.y);
+}
+
 function sendInv(p) { send(p, { t: 'inv', inv: p.inv }); }
+
+function fuelType(b) {
+  return b.fuelId || 'coal';
+}
+
+function addFuel(b, id, n) {
+  if (!Object.prototype.hasOwnProperty.call(FUEL_COST, id) || (b.fuel > 0 && fuelType(b) !== id)) return false;
+  b.fuelId = id;
+  b.fuel += n;
+  return true;
+}
+
+function removeFuel(b, n) {
+  b.fuel -= n;
+  if (b.fuel === 0) b.fuelId = null;
+}
+
+function addPack(lab, id, n) {
+  const slot = lab.science.find((entry) => entry.id === id);
+  if (!slot) return 0;
+  const move = Math.min(STACK_MAX - slot.n - Math.ceil(slot.charge), n);
+  if (move > 0) { slot.n += move; bupdate(lab); }
+  return move;
+}
+
+function smeltingRecipe(id) {
+  const recipe = SMELT[id];
+  return recipe && !research.lockedBy(recipe.output) ? recipe : null;
+}
 
 // Pak een slot op (uit de inventaris of een machine) -> cursor.
 function grabFrom(p, src, slot) {
@@ -738,6 +1010,33 @@ function grabFrom(p, src, slot) {
   if (src.kind !== 'm') { grabSlot(p, slot); return; }
   const b = bById.get(src.id);
   if (!b) return;
+  if (b.type === 'lab') {
+    const pack = b.science[slot];
+    if (!pack || (inv.cursor && inv.cursor.id !== pack.id)) return;
+    if (pack.n === 0) { dropTo(p, src, slot); return; }
+    const take = Math.min(pack.n, STACK_MAX - (inv.cursor?.n || 0));
+    if (!take) return;
+    if (!inv.cursor) inv.cursor = { id: pack.id, n: 0 };
+    inv.cursor.n += take;
+    pack.n -= take;
+    bupdate(b);
+    return;
+  }
+  if (slot === FUEL_SLOT[b.type]) {
+    if (b.fuel === 0) {
+      if (inv.cursor) dropTo(p, src, slot);
+      return;
+    }
+    const id = fuelType(b);
+    if (inv.cursor && inv.cursor.id !== id) return;
+    const take = Math.min(STACK_MAX - (inv.cursor?.n || 0), b.fuel);
+    if (take === 0) return;
+    if (!inv.cursor) inv.cursor = { id, n: 0 };
+    inv.cursor.n += take;
+    removeFuel(b, take);
+    bupdate(b);
+    return;
+  }
   if (b.type === 'chest') {
     if (slot < 0 || slot >= b.storage.length) return;
     const s = b.storage[slot];
@@ -767,39 +1066,22 @@ function grabFrom(p, src, slot) {
       inv.cursor.n += take; s.n -= take;
       if (s.n <= 0) b.store = null;
     }
-  } else if (b.type === 'oven') {
-    // slot 0 = ore, slot 1 = brandstof (kool, als getal), slot 2 = uitgang
-    if (slot === 1) {
-      if (!b.fuel) {
-        if (inv.cursor) dropTo(p, { kind: 'm', id: b.id }, 1);
-        return;
-      }
-      if (!inv.cursor) {
-        const take = Math.min(STACK_MAX, b.fuel);
-        inv.cursor = { id: OVEN_FUEL, n: take };
-        b.fuel -= take;
-      } else if (inv.cursor.id === OVEN_FUEL) {
-        const take = Math.min(STACK_MAX - inv.cursor.n, b.fuel);
-        inv.cursor.n += take; b.fuel -= take;
-      }
-    } else {
-      const s = slot === 0 ? b.ore : b.out;
-      if (!s) {
-        if (inv.cursor) dropTo(p, { kind: 'm', id: b.id }, slot);
-        return;
-      }
-      if (!inv.cursor) {
-        const take = Math.min(STACK_MAX, s.n);
-        inv.cursor = { id: s.id, n: take };
-        s.n -= take;
-        if (s.n <= 0) { if (slot === 0) b.ore = null; else b.out = null; }
-      } else if (inv.cursor.id === s.id) {
-        const take = Math.min(STACK_MAX - inv.cursor.n, s.n);
-        inv.cursor.n += take; s.n -= take;
-        if (s.n <= 0) { if (slot === 0) b.ore = null; else b.out = null; }
-      }
+  } else if (OVEN_TYPES.has(b.type)) {
+    if (slot !== 0 && slot !== 2) return;
+    const key = slot === 0 ? 'ore' : 'out';
+    const s = b[key];
+    if (!s) {
+      if (inv.cursor) dropTo(p, src, slot);
+      return;
     }
-  } else if (b.type === 'autocrafter') {
+    if (inv.cursor && inv.cursor.id !== s.id) return;
+    const take = Math.min(STACK_MAX - (inv.cursor?.n || 0), s.n);
+    if (take === 0) return;
+    if (!inv.cursor) inv.cursor = { id: s.id, n: 0 };
+    inv.cursor.n += take;
+    s.n -= take;
+    if (s.n === 0) b[key] = null;
+  } else if (ASSEMBLERS.has(b.type) || FluidIndustry.types.has(b.type)) {
     // slot 0..n-1 = materialen van het recept, slot n = output
     const n = b.inputs.length;
     if (slot < n) {
@@ -827,22 +1109,6 @@ function grabFrom(p, src, slot) {
         if (s.n <= 0) b.out = null;
       }
     }
-  } else if (b.type === 'boiler') {
-    // Alleen slot 0 (kool) is pakkbaar; water/stoom zijn vloeistof en blijven
-    // in het pijpsysteem — ze komen nooit in een cursor of op de grond.
-    if (slot !== 0) return;
-    const have = b.fuel;
-    if (have <= 0) { if (inv.cursor) dropTo(p, { kind: 'm', id: b.id }, 0); return; }
-    if (!inv.cursor) {
-      const take = Math.min(STACK_MAX, have);
-      inv.cursor = { id: BOILER_FUEL, n: take };
-      b.fuel -= take;
-    } else if (inv.cursor.id === BOILER_FUEL) {
-      const take = Math.min(STACK_MAX - inv.cursor.n, have);
-      inv.cursor.n += take; b.fuel -= take;
-    }
-  } else if (b.type === 'generator') {
-    return; // stoombuffer is vloeistof: niet te pakken
   } else { return; }
   bupdate(b);
 }
@@ -853,6 +1119,19 @@ function dropTo(p, dst, slot) {
   if (dst.kind !== 'm') { dropToSlot(p, slot); return; }
   const b = bById.get(dst.id);
   if (!b || !inv.cursor) return;
+  if (b.type === 'lab') {
+    if (b.science[slot]?.id !== inv.cursor.id) return;
+    inv.cursor.n -= addPack(b, inv.cursor.id, inv.cursor.n);
+    if (!inv.cursor.n) inv.cursor = null;
+    return;
+  }
+  if (slot === FUEL_SLOT[b.type]) {
+    if (addFuel(b, inv.cursor.id, inv.cursor.n)) {
+      inv.cursor = null;
+      bupdate(b);
+    }
+    return;
+  }
   if (b.type === 'chest') {
     if (slot < 0 || slot >= b.storage.length) return;
     const s = b.storage[slot];
@@ -879,16 +1158,10 @@ function dropTo(p, dst, slot) {
         if (inv.cursor.n <= 0) inv.cursor = null;
       }
     }
-  } else if (b.type === 'oven') {
-    // slot 0 = ore, slot 1 = brandstof (kool), slot 2 = uitgang
-    if (slot === 1) {
-      if (inv.cursor.id === OVEN_FUEL) {
-        b.fuel += inv.cursor.n;
-        inv.cursor = null;
-      }
-    } else if (slot === 0) {
+  } else if (OVEN_TYPES.has(b.type)) {
+    if (slot === 0) {
       // alleen erts dat gesmolten kan worden, of zelfde erts samenvoegen
-      if (!SMELT[inv.cursor.id]) return;
+      if (!smeltingRecipe(inv.cursor.id)) return;
       if (!b.ore) {
         b.ore = { id: inv.cursor.id, n: 0 };
         b.ore.n += inv.cursor.n; inv.cursor = null;
@@ -897,7 +1170,7 @@ function dropTo(p, dst, slot) {
       }
     } else if (slot === 2) {
       // alleen het bijpassende ertsluit (staaf) of zelfde soort samenvoegen
-      const expected = b.ore ? SMELT[b.ore.id] : null;
+      const expected = b.ore ? smeltingRecipe(b.ore.id)?.output : null;
       if (inv.cursor.id !== expected) return;
       if (!b.out) {
         b.out = { id: inv.cursor.id, n: 0 };
@@ -909,7 +1182,7 @@ function dropTo(p, dst, slot) {
         if (inv.cursor.n <= 0) inv.cursor = null;
       }
     }
-  } else if (b.type === 'autocrafter') {
+  } else if (ASSEMBLERS.has(b.type) || FluidIndustry.types.has(b.type)) {
     // in-slots: alleen het bijpassende item; output: alleen het recept-resultaat
     const n = b.inputs.length;
     if (slot < n) {
@@ -920,7 +1193,8 @@ function dropTo(p, dst, slot) {
       s.n += move; inv.cursor.n -= move;
       if (inv.cursor.n <= 0) inv.cursor = null;
     } else if (slot === n) {
-      const expected = b.recipe ? CRAFT[b.recipe].output.id : null;
+      const expected = b.recipe ? (CRAFT[b.recipe] || Industry.processes[b.recipe]).output.id : null;
+      if (Industry.liquids[expected]) return;
       if (!expected || inv.cursor.id !== expected) return;
       if (!b.out) {
         b.out = { id: expected, n: inv.cursor.n };
@@ -932,14 +1206,6 @@ function dropTo(p, dst, slot) {
         if (inv.cursor.n <= 0) inv.cursor = null;
       }
     }
-  } else if (b.type === 'boiler') {
-    // Alleen slot 0 (kool) is dropbaar; water/stoom zijn vloeistof en mogen
-    // nooit het pijpsysteem verlaten (niet naar inventaris, niet naar de grond).
-    if (slot !== 0 || inv.cursor.id !== BOILER_FUEL) return;
-    b.fuel += inv.cursor.n;
-    inv.cursor = null;
-  } else if (b.type === 'generator') {
-    return; // stoombuffer is vloeistof: niet dropbaar
   } else { return; }
   bupdate(b);
 }
@@ -952,8 +1218,10 @@ function tickPower(dt) {
   for (const b of buildings.values()) {
     if (!POWER_CONSUMERS.has(b.type)) continue;
     const net = b.net != null ? nets.get(b.net) : null;
-    b.powered = !!(net && net.energy > 0);
-    if (b.powered) net.energy = Math.max(0, net.energy - POWER_DRAIN[b.type] * dt);
+    const cost = POWER_DRAIN[b.type] * dt;
+    b.powered = Boolean(net && (b.type === 'lab' ? net.energy >= cost : net.energy > 0));
+    // Labs betalen bij het uitvoeren van onderzoekswerk.
+    if (b.powered && b.type !== 'lab') net.energy = Math.max(0, net.energy - cost);
   }
 }
 
@@ -991,173 +1259,201 @@ function tickMiner(b, dt) {
   }
 }
 
+function toggleCar(p) {
+  const current = bById.get(p.car);
+  if (current) {
+    current.driver = null;
+    p.car = null;
+    bupdate(current);
+    return;
+  }
+  let nearest = null, distance = 1.65;
+  for (const car of buildings.values()) {
+    if (car.type !== 'car' || car.driver != null) continue;
+    const d = Math.hypot(car.vx - p.x, car.vy - p.y);
+    if (d < distance) { nearest = car; distance = d; }
+  }
+  if (!nearest) { send(p, { t: 'perr', msg: 'geen vrije auto in de buurt' }); return; }
+  nearest.driver = p.id;
+  p.car = nearest.id;
+  p.x = nearest.vx;
+  p.y = nearest.vy;
+  p.mineTarget = null;
+  p.minePatch = null;
+  p.mineProgress = 0;
+  p.mining = false;
+  bupdate(nearest);
+}
+
+function driveCar(p, car, dt) {
+  if (!p.mx && !p.my) return;
+  const length = Math.hypot(p.mx, p.my);
+  const x = car.vx + p.mx / length * 11 * dt;
+  const y = car.vy + p.my / length * 11 * dt;
+  const tx = Math.floor(x), ty = Math.floor(y);
+  const code = tileAt(tx, ty);
+  const obstacle = buildingOnTile(tx, ty);
+  if (code < 0 || code === T.WATER || code === T.TREE || code === T.OIL || (obstacle && obstacle !== car)) return;
+  if (car.burn <= 0) {
+    const cost = FUEL_COST[fuelType(car)];
+    if (car.fuel < cost) return;
+    removeFuel(car, cost);
+    car.burn = 8;
+  }
+  car.burn -= dt;
+  if (car.x !== tx || car.y !== ty) {
+    buildings.delete(bkey(car.x, car.y));
+    car.x = tx; car.y = ty;
+    buildings.set(bkey(tx, ty), car);
+  }
+  car.heading = Math.atan2(p.my, p.mx);
+  car.vx = p.x = x;
+  car.vy = p.y = y;
+  bupdate(car);
+}
+
+function carState(car) {
+  return { x: car.x, y: car.y, vx: car.vx, vy: car.vy, heading: car.heading, fuel: car.fuel, fuelId: car.fuelId, driver: car.driver };
+}
+
 function tickInserter(b, dt) {
   if (!b.powered) return; // geen stroom: arm bevriest waar-ie staat
   b.cool -= dt * 1000;
   if (b.cool > 0) return;
   const [gx, gy] = DIRS[b.rot];                 // kopkant: hier pakt hij
   const [px, py] = DIRS[(b.rot + 2) % 4];       // achterkant: hier duwt hij
-  const gb = buildingOnTile(b.x + gx, b.y + gy);
-  const pb = buildingOnTile(b.x + px, b.y + py);
+  const { reach, hold } = INSERTERS[b.type];
+  const getX = b.x + gx * reach, getY = b.y + gy * reach;
+  const putX = b.x + px * reach, putY = b.y + py * reach;
+  const gb = buildingOnTile(getX, getY);
+  const pb = buildingOnTile(putX, putY);
 
   if (!b.buf) {
-    // === FAZE 1: PAKKEN ===
-    // Max 1 eenheid per cyclus. Na het pakken: pauze van INSERTER_HOLD ms
-    // zodat de animatie de arm naar de duw-kant kan laten bewegen.
-    let picked = false;
-    if (gb) {
-      if (gb.type === 'belt' && gb.items.length > 0) {
-        let bi = 0;
-        for (let i = 1; i < gb.items.length; i++) if (gb.items[i].u > gb.items[bi].u) bi = i;
-        const it = gb.items[bi];
-        b.buf = { res: it.res, n: 1, u: 0 };
-        it.n -= 1;
-        if (it.n <= 0) gb.items.splice(bi, 1);
-        picked = true;
-      } else if (gb.type === 'miner' && gb.store) {
-        b.buf = { res: gb.store.id, n: 1, u: 0 };
-        gb.store.n -= 1;
-        if (gb.store.n <= 0) gb.store = null;
-        bupdate(gb);
-        picked = true;
-      } else if (gb.type === 'chest') {
-        for (let i = 0; i < gb.storage.length; i++) {
-          const s = gb.storage[i];
-          if (s) {
-            b.buf = { res: s.id, n: 1, u: 0 };
-            s.n -= 1;
-            if (s.n <= 0) gb.storage[i] = null;
-            bupdate(gb);
-            picked = true;
-            break;
-          }
-        }
-      } else if (gb.type === 'oven' && gb.out) {
-        b.buf = { res: gb.out.id, n: 1, u: 0 };
-        gb.out.n -= 1;
-        if (gb.out.n <= 0) gb.out = null;
-        bupdate(gb);
-        picked = true;
-      } else if (gb.type === 'boiler' && gb.out) {
-        b.buf = { res: gb.out.id, n: 1, u: 0 };
-        gb.out.n -= 1;
-        if (gb.out.n <= 0) gb.out = null;
-        bupdate(gb);
-        picked = true;
-      } else if (gb.type === 'autocrafter') {
-        // alleen het resultaat pakken — in-slots zijn voeding, mag de inserter niet leegzuigen
-        if (gb.out) {
-          b.buf = { res: gb.out.id, n: 1, u: 0 };
-          gb.out.n -= 1;
-          if (gb.out.n <= 0) gb.out = null;
-          bupdate(gb);
-          picked = true;
-        }
-      }
-    }
-    if (picked) {
-      b.cool = INSERTER_HOLD; // arm beweegt naar duw-kant
-      bupdate(b);
+    let source, clear;
+    const lane = beltLaneAt(gb, getX, getY);
+    if (lane) {
+      source = lane.items.reduce((front, item) => !item.tunnel && (!front || item.u > front.u) ? item : front, null);
+      clear = () => lane.items.splice(lane.items.indexOf(source), 1);
+    } else if (gb?.type === 'miner') {
+      source = gb.store;
+      clear = () => { gb.store = null; };
+    } else if (gb?.type === 'chest') {
+      const index = gb.storage.findIndex(Boolean);
+      source = gb.storage[index];
+      clear = () => { gb.storage[index] = null; };
+    } else if (gb?.type === 'lab') {
+      source = gb.science.find((slot) => slot.n > 0 && (pb?.type !== 'lab' ||
+        pb.science.some((dst) => dst.id === slot.id && dst.n + Math.ceil(dst.charge) < STACK_MAX)));
     } else {
-      b.cool = 80; // niets te pakken, probeer binnenkort opnieuw
+      source = gb?.out;
+      clear = () => { gb.out = null; };
     }
-  } else {
-    // === FAZE 2: PLAATSEN ===
-    // Probeer het vastgehouden item te plaatsen.
-    // Sukt: INSERTER_HOLD ms (arm beweegt terug naar pak-kant).
-    // Band vol: retry binnen INSERTER_RETRY ms (arm blijft op duw-kant met item).
-    let placed = false;
-    if (pb) {
-      if (pb.type === 'belt') {
-        const entryClear = !pb.items.some(it2 => it2.u < 0.5);
-        if (entryClear) {
-          const [dx, dy] = DIRS[pb.rot];
-          pb.items.push({
-            id: nextBeltItemId++, res: b.buf.res, n: b.buf.n, u: 0,
-            x: pb.x + 0.5 - dx * 0.5, y: pb.y + 0.5 - dy * 0.5,
-          });
-          b.buf = null;
-          placed = true;
-        }
-      } else if (pb.type === 'chest') {
-        const space = freeCapacity({ slots: pb.storage }, b.buf.res);
+    const id = source && (source.id || source.res);
+    if (!source?.n || Industry.liquids[id]) { b.cool = 80; return; }
+    const bonus = research.completed.has('inserter_capacity') ? 1 : 0;
+    const n = Math.min(source.n, (INSERTERS[b.type].capacity || 1) + bonus);
+    b.buf = { res: id, n, u: 0 };
+    source.n -= n;
+    if (!source.n && clear) clear();
+    if (!lane) bupdate(gb);
+    b.cool = hold;
+    bupdate(b);
+    return;
+  }
+
+  // === FAZE 2: PLAATSEN ===
+  // Probeer het vastgehouden item te plaatsen.
+  // Sukt: INSERTER_HOLD ms (arm beweegt terug naar pak-kant).
+  // Band vol: retry binnen INSERTER_RETRY ms (arm blijft op duw-kant met item).
+  let placed = false;
+  if (pb) {
+    if (beltLaneAt(pb, putX, putY)) {
+      if (feedBelt(pb, putX, putY, { ...b.buf, id: nextItemId })) {
+        nextItemId++;
+        b.buf = null;
+        placed = true;
+      }
+    } else if (pb.type === 'chest') {
+      const space = freeCapacity({ slots: pb.storage }, b.buf.res);
+      const move = Math.min(space, b.buf.n);
+      if (move > 0) {
+        addItem({ slots: pb.storage }, b.buf.res, move);
+        b.buf.n -= move;
+        if (b.buf.n <= 0) b.buf = null;
+        bupdate(pb);
+        placed = true;
+      }
+    } else if (pb.type === 'miner') {
+      if (!pb.store || pb.store.id === b.buf.res) {
+        const space = MINER_CAP - (pb.store ? pb.store.n : 0);
         const move = Math.min(space, b.buf.n);
         if (move > 0) {
-          addItem({ slots: pb.storage }, b.buf.res, move);
+          if (!pb.store) pb.store = { id: b.buf.res, n: 0 };
+          pb.store.n += move;
           b.buf.n -= move;
           if (b.buf.n <= 0) b.buf = null;
           bupdate(pb);
           placed = true;
         }
-      } else if (pb.type === 'miner') {
-        if (!pb.store || pb.store.id === b.buf.res) {
-          const space = MINER_CAP - (pb.store ? pb.store.n : 0);
-          const move = Math.min(space, b.buf.n);
-          if (move > 0) {
-            if (!pb.store) pb.store = { id: b.buf.res, n: 0 };
-            pb.store.n += move;
-            b.buf.n -= move;
-            if (b.buf.n <= 0) b.buf = null;
-            bupdate(pb);
-            placed = true;
-          }
+      }
+    } else if (OVEN_TYPES.has(pb.type)) {
+      if (addFuel(pb, b.buf.res, b.buf.n)) {
+        b.buf = null; bupdate(pb); placed = true;
+      } else if (smeltingRecipe(b.buf.res) && (!pb.ore || pb.ore.id === b.buf.res)) {
+        if (!pb.ore) pb.ore = { id: b.buf.res, n: 0 };
+        pb.ore.n += b.buf.n; b.buf = null; bupdate(pb); placed = true;
+      }
+    } else if (pb.type === 'boiler') {
+      if (addFuel(pb, b.buf.res, b.buf.n)) {
+        b.buf = null; bupdate(pb); placed = true;
+      } else if (b.buf.res === 'steam' && (!pb.out || pb.out.id === 'steam')) {
+        const move = Math.min(BOILER_OUT_CAP - (pb.out ? pb.out.n : 0), b.buf.n);
+        if (move > 0) {
+          if (!pb.out) pb.out = { id: 'steam', n: 0 };
+          pb.out.n += move; b.buf.n -= move;
+          if (b.buf.n <= 0) b.buf = null;
+          bupdate(pb); placed = true;
         }
-      } else if (pb.type === 'oven') {
-        if (b.buf.res === OVEN_FUEL) {
-          pb.fuel += b.buf.n; b.buf = null; bupdate(pb); placed = true;
-        } else if (SMELT[b.buf.res] && (!pb.ore || pb.ore.id === b.buf.res)) {
-          if (!pb.ore) pb.ore = { id: b.buf.res, n: 0 };
-          pb.ore.n += b.buf.n; b.buf = null; bupdate(pb); placed = true;
-        }
-      } else if (pb.type === 'boiler') {
-        if (b.buf.res === BOILER_FUEL) {
-          pb.fuel += b.buf.n; b.buf = null; bupdate(pb); placed = true;
-        } else if (b.buf.res === 'steam' && (!pb.out || pb.out.id === 'steam')) {
-          const move = Math.min(BOILER_OUT_CAP - (pb.out ? pb.out.n : 0), b.buf.n);
-          if (move > 0) {
-            if (!pb.out) pb.out = { id: 'steam', n: 0 };
-            pb.out.n += move; b.buf.n -= move;
-            if (b.buf.n <= 0) b.buf = null;
-            bupdate(pb); placed = true;
-          }
-        }
-      } else if (pb.type === 'autocrafter') {
-        // materiaal duwen in het bijpassende in-slot (als er nog ruimte is)
-        const s = pb.inputs.find(s2 => s2.id === b.buf.res);
-        if (s) {
-          const move = Math.min(STACK_MAX - s.n, b.buf.n);
-          if (move > 0) {
-            s.n += move; b.buf.n -= move;
-            if (b.buf.n <= 0) b.buf = null;
-            bupdate(pb);
-            placed = true;
-          }
+      }
+    } else if (pb.type === 'lab') {
+      const moved = addPack(pb, b.buf.res, b.buf.n);
+      if (moved) { b.buf.n -= moved; if (!b.buf.n) b.buf = null; placed = true; }
+    } else if (ASSEMBLERS.has(pb.type) || FluidIndustry.types.has(pb.type)) {
+      // materiaal duwen in het bijpassende in-slot (als er nog ruimte is)
+      const s = pb.inputs.find(s2 => s2.id === b.buf.res);
+      if (s) {
+        const move = Math.min(STACK_MAX - s.n, b.buf.n);
+        if (move > 0) {
+          s.n += move; b.buf.n -= move;
+          if (b.buf.n <= 0) b.buf = null;
+          bupdate(pb);
+          placed = true;
         }
       }
     }
-    if (placed) {
-      b.cool = INSERTER_HOLD; // arm beweegt terug naar pak-kant
-      bupdate(b);
-    } else {
-      b.cool = INSERTER_RETRY; // band vol of geen doel: probeer binnen kort opnieuw
-    }
+  }
+  if (placed) {
+    b.cool = hold; // arm beweegt terug naar pak-kant
+    bupdate(b);
+  } else {
+    b.cool = INSERTER_RETRY; // band vol of geen doel: probeer binnen kort opnieuw
   }
 }
 
 function tickOven(b, dt) {
   const ore = b.ore;
-  const expected = ore ? SMELT[ore.id] : null;
-  // kan alleen smelten als: geldig erts, kool beschikbaar, en output leeg of juiste ingot
-  const canSmelt = !!ore && expected
-    && b.fuel > 0
+  const recipe = ore ? smeltingRecipe(ore.id) : null;
+  const expected = recipe?.output;
+  const cost = FUEL_COST[fuelType(b)];
+  const canSmelt = !!recipe && ore.n >= recipe.n
+    && b.fuel >= cost
     && (!b.out || (b.out.id === expected && b.out.n < OVEN_OUT_CAP));
   if (!canSmelt) { b.progress = 0; return; }
   b.progress += dt * 1000;
-  if (b.progress < OVEN_CYCLE) return;
+  if (b.progress < recipe.ms / (b.type === 'steel_furnace' ? 2 : 1)) return;
   b.progress = 0;
-  // één stap: 1 erts + 1 kool -> 1 ingot
-  ore.n -= 1;
-  b.fuel -= 1;
+  ore.n -= recipe.n;
+  removeFuel(b, cost);
   if (ore.n <= 0) b.ore = null;
   if (!b.out) b.out = { id: expected, n: 0 };
   b.out.n += 1;
@@ -1171,11 +1467,12 @@ function tickAutocrafter(b, dt) {
   const r = CRAFT[b.recipe];
   const outId = r.output.id;
   // output moet leeg zijn of juist dat item, met ruimte
-  if (b.out && (b.out.id !== outId || b.out.n >= AC_OUT_CAP)) return;
+  if (b.out && (b.out.id !== outId || b.out.n + r.output.n > AC_OUT_CAP)) return;
   for (const s of b.inputs) if (s.n < r.inputs[s.id]) return; // materialen tekort
-  b.progress += dt * 1000;
-  if (b.progress < AC_CRAFT_TIME) return;
-  b.progress -= AC_CRAFT_TIME; // resterende tijd meenemen naar het volgende item
+  b.progress += dt * 1000 * (b.type === 'assembler2' ? 1.5 : 1);
+  const duration = r.ms || CRAFT_TIME;
+  if (b.progress < duration) return;
+  b.progress -= duration;
   for (const s of b.inputs) s.n -= r.inputs[s.id];
   if (!b.out) b.out = { id: outId, n: 0 };
   b.out.n += r.output.n;
@@ -1186,7 +1483,7 @@ function tickAutocrafter(b, dt) {
 // pijpen, verdeeld over de aantallen. Vloeistof is continue, geen items.
 function tickPump(b, dt) {
   // Pomp verbruikt GEEN elektriciteit (zoals band, oven en boiler)
-  const pipes = footprintNeighborPipes(b).filter(p => p.steam <= PIPE_EPS); // alleen waterpijpen
+  const pipes = footprintNeighborPipes(b).filter(p => FluidIndustry.accepts(p, 'water')); // alleen waterpijpen
   if (pipes.length === 0) return;
   const per = (PUMP_RATE * dt) / pipes.length;
   for (const pipe of pipes) {
@@ -1202,15 +1499,16 @@ function tickPump(b, dt) {
   }
 }
 
-// Boiler: 1 water + 1 kool -> 10 stoom per BOILER_CYCLE ms.
+// Boiler: water en brandstof leveren 10 stoom per cyclus.
 function tickBoiler(b, dt) {
-  const can = b.water >= 1 && b.fuel >= 1 && (!b.out || (b.out.id === 'steam' && b.out.n < BOILER_OUT_CAP));
+  const cost = FUEL_COST[fuelType(b)];
+  const can = b.water >= 1 && b.fuel >= cost && (!b.out || (b.out.id === 'steam' && b.out.n < BOILER_OUT_CAP));
   if (!can) { b.progress = 0; return; }
   b.progress += dt * 1000;
   if (b.progress < BOILER_CYCLE) return;
   b.progress = 0;
   b.water -= 1;
-  b.fuel -= 1;
+  removeFuel(b, cost);
   if (!b.out) b.out = { id: 'steam', n: 0 };
   b.out.n += 10;
   bupdate(b);
@@ -1251,8 +1549,7 @@ function tickPipes(dt) {
   for (const b of buildings.values()) {
     if (b.type !== 'boiler' || !b.out || b.out.n <= 0) continue;
     for (const { pipe, d } of machinePipePorts(b)) {
-      if (pipe.waterNet) continue;                        // wateraansvoerlijn: stoom komt er nooit in
-      if (pipe.water > PIPE_EPS) continue;                // waterpijp: stoom mag niet in
+      if (!FluidIndustry.accepts(pipe, 'steam')) continue;
       if (pipe.steam >= PIPE_FLUID_CAP) continue;
       const push = Math.min(PIPE_TO_MACHINE * dt, b.out.n, PIPE_FLUID_CAP - pipe.steam);
       if (push <= 0) continue;
@@ -1275,20 +1572,19 @@ function tickPipes(dt) {
       if (!nb || nb.type !== 'pipe') continue;
       const d = dx === 1 ? 0 : 1;                           // alleen oost(0) of zuid(1)
       const opp = d === 0 ? 2 : 3;
-      for (const res of ['water', 'steam']) {
-        const diff = b[res] - nb[res];
+      for (const res of FluidIndustry.liquidIds) {
+        const diff = (b[res] || 0) - (nb[res] || 0);
         if (Math.abs(diff) < 1e-6) continue;
-        const other = res === 'water' ? 'steam' : 'water';
-        const flow = res === 'water' ? b.fw : b.fs;
-        const nflow = res === 'water' ? nb.fw : nb.fs;
+        const flow = FluidIndustry.flow(b, res);
+        const nflow = FluidIndustry.flow(nb, res);
         const move = diff * f;
         if (move > 0) {                                      // b -> nb
-          if (nb[other] > PIPE_EPS) continue;                // nb accepteert res niet
-          b[res] -= move; nb[res] = Math.min(PIPE_FLUID_CAP, nb[res] + move);
+          if (!FluidIndustry.accepts(nb, res)) continue;                // nb accepteert res niet
+          b[res] -= move; nb[res] = Math.min(PIPE_FLUID_CAP, (nb[res] || 0) + move);
           flow[d] += move; nflow[opp] -= move;               // netto-uitstroom bijhouden
         } else {                                            // nb -> b
-          if (b[other] > PIPE_EPS) continue;                 // b accepteert res niet
-          const amt = -move; nb[res] -= amt; b[res] = Math.min(PIPE_FLUID_CAP, b[res] + amt);
+          if (!FluidIndustry.accepts(b, res)) continue;                 // b accepteert res niet
+          const amt = -move; nb[res] -= amt; b[res] = Math.min(PIPE_FLUID_CAP, (b[res] || 0) + amt);
           nflow[opp] += amt; flow[d] -= amt;
         }
       }
@@ -1346,8 +1642,13 @@ function tickPipes(dt) {
       if (Math.abs(v) > TH) return v > 0 ? 1 : 3;
       return -1;
     };
-    if (b.water > PIPE_EPS) { const w = dom(b.sw); if (w >= 0) b.fwd = w; } else b.fwd = -1;
-    if (b.steam > PIPE_EPS) { const s = dom(b.ss); if (s >= 0) b.fsd = s; } else b.fsd = -1;
+    b.extraState = FluidIndustry.status(b);
+    b.oilFlow = {};
+    // Een machine kan alle instroom in dezelfde tick opnemen.
+    b.hasWater = b.water > 1e-6 || b.fw.some((flow) => Math.abs(flow) > 1e-6);
+    b.hasSteam = b.steam > 1e-6 || b.fs.some((flow) => Math.abs(flow) > 1e-6);
+    if (b.hasWater) { const w = dom(b.sw); if (w >= 0) b.fwd = w; } else b.fwd = -1;
+    if (b.hasSteam) { const s = dom(b.ss); if (s >= 0) b.fsd = s; } else b.fsd = -1;
   }
 
   // per-tick tellers leegmaken voor de volgende tick
@@ -1357,89 +1658,124 @@ function tickPipes(dt) {
 }
 
 function tickBelts(dt) {
-  for (const b of buildings.values()) {
-    if (b.type !== 'belt') continue;
-    const [dx, dy] = DIRS[b.rot];
+  for (const machine of buildings.values()) {
+    for (const lane of beltLanes(machine)) tickBeltLane(machine, lane, dt);
+  }
+}
 
-    // pick up grond-items op deze tegel (bij de ingang van de band)
-    // alleen als de ingang nog vrij is, zodat er geen stapeling ontstaat
-    if (!b.items.some(it2 => it2.u < 0.4)) {
-      const ex = b.x + 0.5 - dx * 0.5;
-      const ey = b.y + 0.5 - dy * 0.5;
-      let best = null, bestD = Infinity;
-      for (const item of droppedItems.values()) {
-        if (Math.floor(item.x) !== b.x || Math.floor(item.y) !== b.y) continue;
-        const d2 = (item.x - ex) ** 2 + (item.y - ey) ** 2;
-        if (d2 < bestD) { bestD = d2; best = item; }
-      }
-      if (best) {
-        droppedItems.delete(best.id);
-        broadcast({ t: 'pickup', id: best.id });
-        b.items.push({ id: best.id, res: best.res, n: best.n, u: 0, x: ex, y: ey });
-      }
+function tickBeltLane(machine, b, dt) {
+  const kind = Industry.beltKind(machine.type);
+  const [dx, dy] = DIRS[b.rot];
+  const position = {};
+
+  // pick up grond-items op deze tegel (bij de ingang van de band)
+  // alleen als de ingang nog vrij is, zodat er geen stapeling ontstaat
+  if (!(kind === 'underground' && machine.exit) && !b.items.some(it2 => it2.u < 0.4)) {
+    const ex = b.x + 0.5 - dx * 0.5;
+    const ey = b.y + 0.5 - dy * 0.5;
+    let best = null, bestD = Infinity;
+    for (const item of droppedItems.values()) {
+      if (Math.floor(item.x) !== b.x || Math.floor(item.y) !== b.y) continue;
+      const d2 = (item.x - ex) ** 2 + (item.y - ey) ** 2;
+      if (d2 < bestD) { bestD = d2; best = item; }
     }
-
-    const step = BELT_SPEED * dt;
-    // van vóór naar achter verwerken: het voorste item bepaalt of het item erachter mag doorgaan
-    const ordered = b.items.slice().sort((p, q) => q.u - p.u);
-    for (let k = 0; k < ordered.length; k++) {
-      const it = ordered[k];
-      // begrenzen door het item ervoor (min. BELT_GAP afstand) en door het einde (u=1)
-      let maxU = 1;
-      if (k > 0) maxU = Math.min(1, ordered[k - 1].u - BELT_GAP);
-      if (maxU > it.u) it.u = Math.min(it.u + step, maxU);
-      it.x = b.x + 0.5 + dx * (it.u - 0.5);
-      it.y = b.y + 0.5 + dy * (it.u - 0.5);
-      if (it.u < 1) continue;
-
-      // item heeft het einde van de band bereikt
-      const nx = b.x + dx, ny = b.y + dy;
-      const nb = buildingOnTile(nx, ny);
-      const headOn = nb && nb.type === 'belt' && DIRS[nb.rot][0] === -dx && DIRS[nb.rot][1] === -dy;
-      const remove = () => b.items.splice(b.items.indexOf(it), 1);
-      const wait = () => { it.u = 1; it.x = b.x + 0.5 + dx * 0.5; it.y = b.y + 0.5 + dy * 0.5; }; // band vol -> op het einde blijven staan (valt NIET af)
-
-      // volgende loopband (niet frontaal tegemoet): alleen overdragen als de insteek-zone vrij is, anders op het einde wachten
-      if (nb && nb.type === 'belt' && !headOn) {
-        if (nb.items.some(x => x.u < 0.5)) { wait(); }
-        else {
-          const [ndx, ndy] = DIRS[nb.rot];
-          remove();
-          nb.items.push({ id: it.id, res: it.res, n: it.n, u: 0, x: nx + 0.5 - ndx * 0.5, y: ny + 0.5 - ndy * 0.5 });
-        }
-        continue;
-      }
-      // oven: kool -> brandstof, erts -> ore-slot; niet consumeerbaar -> op het einde blijven staan
-      if (nb && nb.type === 'oven') {
-        if (it.res === OVEN_FUEL) { nb.fuel += it.n; bupdate(nb); remove(); }
-        else if (SMELT[it.res] && (!nb.ore || nb.ore.id === it.res)) { if (!nb.ore) nb.ore = { id: it.res, n: 0 }; nb.ore.n += it.n; bupdate(nb); remove(); }
-        else wait();
-        continue;
-      }
-      // miner: interne buffer; geen ruimte (ander type of vol) -> op het einde blijven staan
-      if (nb && nb.type === 'miner') {
-        if (nb.store && nb.store.id !== it.res) wait();
-        else if (MINER_CAP - (nb.store ? nb.store.n : 0) > 0) { if (!nb.store) nb.store = { id: it.res, n: 0 }; nb.store.n += it.n; bupdate(nb); remove(); }
-        else wait(); // vol
-        continue;
-      }
-      // kist: ruimte voor dit type, anders op het einde blijven staan
-      if (nb && nb.type === 'chest') {
-        const space = freeCapacity({ slots: nb.storage }, it.res);
-        if (space > 0) { addItem({ slots: nb.storage }, it.res, it.n); bupdate(nb); remove(); }
-        else wait(); // vol
-        continue;
-      }
-      // autocrafter: materiaal in het bijpassende in-slot, anders op het einde blijven staan
-      if (nb && nb.type === 'autocrafter') {
-        const s = nb.inputs.find(s2 => s2.id === it.res);
-        if (s && STACK_MAX - s.n > 0) { const move = Math.min(STACK_MAX - s.n, it.n); s.n += move; bupdate(nb); remove(); }
-        else wait(); // geen slot voor dit type of vol
-        continue;
-      }
-      // niks aan het einde (gras/water/leeg) -> item blijft op de band staan, valt niet af
-      wait();
+    if (best) {
+      droppedItems.delete(best.id);
+      broadcast({ t: 'pickup', id: best.id });
+      const item = { id: best.id, res: best.res, n: best.n, u: 0, from: beltEntry(machine) };
+      updateBeltPosition(b, item, position);
+      b.items.push(item);
     }
+  }
+
+  const step = BELT_SPEED * dt * (Industry.buildings[machine.type]?.belt ? 2 : 1);
+  // van vóór naar achter verwerken: het voorste item bepaalt of het item erachter mag doorgaan
+  const ordered = b.items.slice().sort((p, q) => q.u - p.u);
+  for (let k = 0; k < ordered.length; k++) {
+    const it = ordered[k];
+    // begrenzen door het item ervoor (min. BELT_GAP afstand) en door het einde (u=1)
+    let maxU = 1;
+    if (k > 0) maxU = Math.min(1, ordered[k - 1].u - BELT_GAP);
+    if (maxU > it.u) it.u = Math.min(it.u + step, maxU);
+    updateBeltPosition(b, it, position);
+    if (it.u < 1) continue;
+
+    // item heeft het einde van de band bereikt
+    const nx = b.x + dx, ny = b.y + dy;
+    const nb = buildingOnTile(nx, ny);
+    const remove = () => b.items.splice(b.items.indexOf(it), 1);
+    // Een geblokkeerd item houdt u=1 en wacht aan het eind van dit stuk.
+
+    const finishTransfer = (count) => {
+      it.n -= count;
+      if (it.n === 0) remove();
+
+    };
+
+    if (kind === 'underground' && !machine.exit) {
+      const pair = tunnelExit(machine);
+      if (pair) {
+        it.tunnel = (it.tunnel || 0) + step;
+        if (it.tunnel >= pair.distance - 1 && feedBelt(pair.end, pair.end.x, pair.end.y, it, b.rot, true)) remove();
+      }
+      continue;
+    }
+    if (kind === 'splitter') {
+      if (feedSplitterOutput(machine, it, dx, dy)) finishTransfer(1);
+      continue;
+    }
+    if (beltLaneAt(nb, nx, ny)) {
+      if (feedBelt(nb, nx, ny, it, b.rot)) remove();
+      continue;
+    }
+    if (nb && (OVEN_TYPES.has(nb.type) || nb.type === 'boiler') && addFuel(nb, it.res, it.n)) {
+      bupdate(nb);
+      remove();
+      continue;
+    }
+    // De oven neemt ook erts aan in het invoerslot.
+    if (nb && OVEN_TYPES.has(nb.type)) {
+      if (smeltingRecipe(it.res) && (!nb.ore || nb.ore.id === it.res)) { if (!nb.ore) nb.ore = { id: it.res, n: 0 }; nb.ore.n += it.n; bupdate(nb); remove(); }
+      continue;
+    }
+    // miner: interne buffer; geen ruimte (ander type of vol) -> op het einde blijven staan
+    if (nb && nb.type === 'miner') {
+      const move = Math.min(MINER_CAP - (nb.store?.n || 0), it.n);
+      if (move > 0 && (!nb.store || nb.store.id === it.res)) {
+        if (!nb.store) nb.store = { id: it.res, n: 0 };
+        nb.store.n += move;
+        bupdate(nb);
+        finishTransfer(move);
+      } else wait();
+      continue;
+    }
+    // kist: ruimte voor dit type, anders op het einde blijven staan
+    if (nb && nb.type === 'chest') {
+      const storage = { slots: nb.storage };
+      const move = Math.min(freeCapacity(storage, it.res), it.n);
+      if (move > 0) {
+        addItem(storage, it.res, move);
+        bupdate(nb);
+        finishTransfer(move);
+      } else wait();
+      continue;
+    }
+    if (nb && nb.type === 'lab') {
+      finishTransfer(addPack(nb, it.res, it.n));
+      continue;
+    }
+    // autocrafter: materiaal in het bijpassende in-slot, anders op het einde blijven staan
+    if (nb && (ASSEMBLERS.has(nb.type) || FluidIndustry.types.has(nb.type))) {
+      const s = nb.inputs.find((slot) => slot.id === it.res);
+      const move = s ? Math.min(STACK_MAX - s.n, it.n) : 0;
+      if (move > 0) {
+        s.n += move;
+        bupdate(nb);
+        finishTransfer(move);
+      } else wait();
+      continue;
+    }
+    // niks aan het einde (gras/water/leeg) -> item blijft op de band staan, valt niet af
   }
 }
 
@@ -1448,6 +1784,11 @@ function tick() {
   const dt = TICK_MS / 1000;
   for (const p of players.values()) {
     // --- beweging
+    if (p.car) {
+      const car = bById.get(p.car);
+      if (car) { driveCar(p, car, dt); continue; }
+      p.car = null;
+    }
     let dx = p.mx, dy = p.my;
     if (dx !== 0 && dy !== 0) { dx *= 0.7071; dy *= 0.7071; }
     const nx = p.x + dx * PLAYER_SPEED * dt;
@@ -1463,6 +1804,8 @@ function tick() {
       const patch = patches[pid];
       if (patchTotal[pid] <= 0 || !patchInRange(p, pid)) {
         p.mineTarget = null; p.minePatch = null; p.mineProgress = 0; p.mining = false;
+      } else if (freeCapacity(p.inv, patch.res) === 0) {
+        p.mining = false;
       } else {
         p.mining = true;
         p.mineProgress += MINE_SPEED * dt;
@@ -1480,7 +1823,7 @@ function tick() {
           if (patchTotal[pid] <= 0) {
             for (const ti of patch.idxs) { tiles[ti] = 0; amount[ti] = 0; }
             broadcast({ t: 'mined', x: mt.x, y: mt.y, res: patch.res, by: p.id, patch: pid, left: 0, max: patch.max, cleared: true });
-            p.mineTarget = null; p.minePatch = null;
+            p.mineTarget = null; p.minePatch = null; p.mineProgress = 0; p.mining = false;
           } else {
             broadcast({ t: 'mined', x: mt.x, y: mt.y, res: patch.res, by: p.id, patch: pid, left: patchTotal[pid], max: patch.max, cleared: false });
           }
@@ -1493,16 +1836,18 @@ function tick() {
   for (const p of players.values()) {
     if (p.craftQueue.length === 0) continue;
     p.craftProg += TICK_MS;
-    if (p.craftProg >= CRAFT_TIME) {
-      p.craftProg -= CRAFT_TIME;   // anders lopen resterende items per tick weg (bug)
-      const r = CRAFT[p.craftQueue.shift()];
+    const r = CRAFT[p.craftQueue[0]];
+    const duration = r.ms || CRAFT_TIME;
+    if (p.craftProg >= duration) {
+      p.craftProg -= duration;
+      p.craftQueue.shift();
       let ok = true;
       for (const [id, n] of Object.entries(r.inputs)) {
         if (countItem(p, id) < n) { ok = false; break; }
       }
       if (ok) {
         for (const [id, n] of Object.entries(r.inputs)) removeItem(p, id, n);
-        addItem(p.inv, r.output.id, r.output.n);
+        storeOrDrop(p, r.output.id, r.output.n);
         sendInv(p);
       } else {
         send(p, { t: 'perr', msg: 'craft-queue: te weinig materialen, item overgeslagen' });
@@ -1516,13 +1861,34 @@ function tick() {
   tickPower(dt); // eerst energie verbruiken, daarna machine-ticks (die checken b.powered)
   for (const b of buildings.values()) {
     if (b.type === 'miner') tickMiner(b, dt);
-    else if (b.type === 'inserter') tickInserter(b, dt);
-    else if (b.type === 'oven') tickOven(b, dt);
-    else if (b.type === 'autocrafter') tickAutocrafter(b, dt);
+    else if (INSERTERS[b.type]) tickInserter(b, dt);
+    else if (OVEN_TYPES.has(b.type)) tickOven(b, dt);
+    else if (ASSEMBLERS.has(b.type)) tickAutocrafter(b, dt);
+  }
+  const activeResearch = research.active;
+  if (activeResearch) {
+    for (const lab of buildings.values()) {
+      if (lab.type !== 'lab' || !lab.powered) continue;
+      const net = nets.get(lab.net);
+      const cost = POWER_DRAIN.lab * dt;
+      if (net && net.energy >= cost && research.work(lab, dt)) net.energy -= cost;
+      if (research.active !== activeResearch) {
+        if (activeResearch === 'toolbelt') {
+          for (const player of players.values()) {
+            while (player.inv.slots.length < INV_SLOTS + 10) player.inv.slots.push(null);
+            sendInv(player);
+          }
+        }
+        broadcastResearch();
+        for (const machine of buildings.values()) if (machine.type === 'lab') bupdate(machine);
+        break;
+      }
+    }
   }
   // elektriciteitsketen: pomp -> pijpen -> boiler -> generator -> net
   for (const b of buildings.values()) if (b.type === 'pump') tickPump(b, dt);
   tickBelts(dt);
+  for (const b of buildings.values()) if (FluidIndustry.types.has(b.type)) FluidIndustry.tick(b, dt, (x, y) => buildings.get(bkey(x, y)));
   tickPipes(dt);
   for (const b of buildings.values()) if (b.type === 'boiler') tickBoiler(b, dt);
   for (const b of buildings.values()) if (b.type === 'generator') {
@@ -1538,14 +1904,19 @@ function tick() {
     const out = {};
     for (const [id, n] of nets) out[id] = Math.floor(n.energy);
     broadcast({ t: 'nets', nets: out });
+    for (const machine of buildings.values()) if (FluidIndustry.types.has(machine.type)) bupdate(machine);
+    if (research.active) {
+      broadcastResearch();
+      for (const lab of buildings.values()) if (lab.type === 'lab') bupdate(lab);
+    }
   }
 
   // posities naar iedereen
   const list = [...players.values()].map((p) => ({
-    id: p.id, x: p.x, y: p.y, name: p.name,
+    id: p.id, x: p.x, y: p.y, name: p.name, car: p.car,
     mining: p.mining, mt: p.mineTarget,
     craft: p.craftQueue.length
-      ? { id: p.craftQueue[0], n: p.craftQueue.length, prog: p.craftProg / CRAFT_TIME }
+      ? { id: p.craftQueue[0], n: p.craftQueue.length, prog: p.craftProg / (CRAFT[p.craftQueue[0]].ms || CRAFT_TIME) }
       : 0,
   }));
   const s = JSON.stringify({ t: 'pos', players: list });
@@ -1557,7 +1928,7 @@ function tick() {
   // altijd versturen zodat de client de pijp-animatie correct start/stopt
   const pipeState = {};
   for (const b of buildings.values()) if (b.type === 'pipe') {
-    pipeState[b.id] = { w: b.water > 1e-6, s: b.steam > 1e-6, wd: b.fwd, sd: b.fsd };
+    pipeState[b.id] = { w: b.hasWater, s: b.hasSteam, wd: b.fwd, sd: b.fsd, ...b.extraState };
   }
   const bs = JSON.stringify({ t: 'belts', items: collectBeltItems(), pipes: pipeState });
   for (const p of players.values()) {

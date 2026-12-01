@@ -1,5 +1,80 @@
 # Fabriek.io — werknotities
 
+## GitHub consolideren op master (2026-12-01)
+Goedgekeurd plan: commit de huidige gamewijzigingen op `master`, neem de geschiedenis van `main` mee met behoud van de actuele gamebestanden, zet `master` als standaardbranch op GitHub en verwijder daarna `main`.
+
+## Privéchat met de VIVES-spelhulp (2026-12-01)
+Goedgekeurd plan: maak een Node-terminalexperiment en integreer de VIVES Qwen-schooldienst in de bestaande chat via `/ai`. Houd gesprekken per speler bij, geef uitleg over Fabriek.io en sta gewone berekeningen toe. Geef bij duidelijk andere onderwerpen een korte vaste melding. De school-API-sleutel blijft in de omgeving van het serverproces.
+
+- `/ai` wisselt tussen de gewone en de privéchat. `/ai <vraag>` opent de privéchat en stuurt meteen een vraag. De game gebruikt de VIVES Chat Completions-dienst met `qwen3.8-27b` vanuit de Node-server en leest alleen `VIVES_LLM_API_KEY` voor de toegang. De prompt gebruikt recepten en onderzoeken uit het project. De server bewaart vier succesvolle beurten per verbonden speler. Vragen en antwoorden worden als tekst getoond.
+- `node experiments/llm/chat.js "Hoeveel hout vervangt een kool?"` doet één aanvraag. Zonder argumenten opent hetzelfde script een gesprek met `/quit` als afsluitcommando. Laad de school-API-sleutel privé volgens de schoolhandleiding en start `npm start` in dezelfde omgeving.
+- Gecontroleerd in Chrome met twee spelers en een gesimuleerde schooldienst: privégesprekken, aparte geschiedenis, vervolgvraag, een losse som, vaste afwijzing, foutmelding bij storing, uitvoer als tekst en normale chat inclusief `/cheat`. Ook getest zonder sleutel. Syntaxis en `git diff --check` slagen. De echte schooldienst is niet getest omdat `VIVES_LLM_API_KEY` hier niet geladen is. De tests gebruikten aparte gameservers.
+
+## Ingenieur met spelerskleuren (2026-12-01)
+Goedgekeurd plan: vervang het ronde personage door een eigen fabrieksingenieur met werkpak, helm, vizier en gereedschapsrugzak. Laat de ingenieur naar de looprichting kijken en bij mijnen of kappen het passende gereedschap gebruiken. Geef verbonden spelers verschillende kleuren die elke client hetzelfde weergeeft. Controleer multiplayer, beweging en herkenbaarheid bij uitzoomen.
+
+- De Canvas-tekening toont een okerkleurig werkpak met stalen helm, vizier, werklaarzen en rugzak. Lopen en mijnen sturen de richting en animatie. Kleuren verschijnen op het pak en in de naam. De server geeft ieder verbonden personage een vrije kleur, met tien vaste kleuren en extra tinten voor grotere groepen.
+- Chrome met twee verbonden clients bevestigde dezelfde spelerskleuren aan beide kanten, stappen en stilstaan, de gereedschapskeuze met testtegels en zichtbare accenten bij 0,45×. Ook inzoomen tot 4× en renderen zonder browserfouten zijn gecontroleerd. De WebSocket-test gaf zestien gelijktijdige spelers unieke kleuren en hergebruikte een vrijgekomen kleur. Volledige mijn- en kapcycli met de nieuwe animaties zijn niet opnieuw getest.
+- Syntaxis en `git diff --check` slagen. De lokale server luistert op poort 3000 en serveert de pagina met `engineer.js`.
+
+## Uitzoomen zonder haperingen (2026-12-01)
+Goedgekeurd plan: meet de framebelasting, bewaar het terrein en de bomen per kaartdeel, werk gewijzigde delen na het mijnen of kappen bij en herhaal de zoomtest in Chrome.
+
+- Op normale en verre zoom hergebruikt de client getekende kaartdelen van 8×8 tegels. Bij een koude start bouwt de cache zich over meerdere frames op en vult een vereenvoudigde kaart de delen die nog wachten. Waterglinsteringen blijven bij normale zoom bewegen en vanaf 1,25× wordt het terrein op volledige detailresolutie getekend. Voor mijnen en kappen maakt de client de betreffende kaartdelen opnieuw.
+- Inventarisslots worden bij serverupdates gerenderd. De client tekent gebouwen één keer en slaat items buiten beeld over.
+- Chrome headless met lokale gameserver op 1920×1080 en wereldzaad 1337: van 83,4 naar 16,7 ms op p95 tijdens het uitzoomen en van 166,7 naar 16,8 ms op p95 bij 0,45×. Op 0,45× daalde het aantal canvasafbeeldingen per frame van 9.240 naar 165. Een speler kapte op 0,45× een boom, ontving vier hout en de boom verdween uit beeld. De grens tussen twee kaartdelen vernieuwde goed en opnieuw inzoomen tot 2,5× werkte. Syntaxis en `git diff --check` slagen. Geen prestatietest met een grote opgebouwde fabriek.
+
+## Rode en groene research, olie en machines (2026-12-01)
+Goedgekeurd plan: alle nieuwe onderzoeken met rode én groene packs, werkende machines en upgrades, bestuurbare auto, olievelden en productie via petroleumgas, plastic, zwavel, zwavelzuur, batterijen en advanced circuits. Factorio 2.0.77 dient als referentie, met aangepaste Stack inserter en Oil processing.
+
+- Veertien nieuwe onderzoeken gebruiken beide packs. Toolbelt vergroot de inventaris van 16 naar 26 voor huidige en nieuwe spelers. De rode banden lopen dubbel zo snel. Stack inserter pakt vier items per beweging, het vervolgonderzoek geeft alle inserters +1. Engine units komen uit een assembling machine. De auto rijdt met de gewone bewegingstoetsen, verbruikt kool of hout en gebruikt E voor in- en uitstappen.
+- Oliebronnen zijn deterministisch en dragen alleen pumpjacks. De draaiing bepaalt de vloeistofpoorten. Verschillende vloeistoffen delen geen pijp. De olie-industrie voegt opslagtanks en elektrische pijppompen toe, plus raffinage en de keten naar plastic, zwavel, zwavelzuur, batterijen en advanced circuits.
+- Gecontroleerd: syntaxis en diff, twaalf bronnen op vijf wereldzaden, beide packs en afhankelijkheden, inventarisuitbreiding, snelle banden met tunnel en splitter, stapelbonus, stroompaalbereik, de vloeistofketen, behoud van vloeistof en brandstof voor de auto. Bestaande multiplayer-, autocrafter-, pijp- en stroomtests slagen. Chrome controleerde researchkaarten, vergrendelde recepten, nieuwe machines en in- en uitstappen. De lange productieketen is versneld getest in de serversimulatie.
+
+## Kaarttextures en lopende banden (2026-12-01)
+Goedgekeurd plan: kaartmachines in de stijl van de itemiconen met behoud van animatie. Erts herkenbaar maken als rotsen en water tekenen met oevers en rimpels. Banden krijgen automatisch bochten en samenvoegingen, met dezelfde route voor de transportanimatie en bandtekening.
+
+- Machines op de kaart gebruiken scherpere sprites, metalen behuizingen en dezelfde werkingsanimaties. Gras is getextureerd, erts gebruikt gesteenten per soort en water heeft doorlopende ondieptes, oeverranden en rimpels.
+- Gewone banden herkennen toevoer uit gewone banden, splitters en tunneluitgangen. Dezelfde bochtberekening wordt op server en client gebruikt. Goederen behouden hun ingang zolang ze op het bandstuk liggen, ook als je ondertussen een aansluiting sloopt. De client interpoleert tussen serverupdates.
+- Gecontroleerd: syntaxis en diff, alle bochtrichtingen, twee toevoeren zonder itemverlies, sloop, tunneluitgang en splitter, en bestaande multiplayer-, pijp- en stroomtests. Chrome toonde de machine- en terreintekeningen en echt gemijnde kolen bereikten de kist via de bocht.
+
+## Industriële itemiconen (2026-12-01)
+Goedgekeurd plan: eigen game-iconen voor alle grondstoffen, onderdelen en gebouwen, in een industriële stijl en leesbaar in de kleine UI-slots. Dezelfde iconen gebruiken in crafting, inventaris, machinepanelen, onderzoek, bouwbalk en op de kaart.
+
+- 33 oorspronkelijke item- en machinesprites met metaal, koper, hout en gekleurde scienceflacons. Eén Canvas-bron per sprite, zowel voor de HUD-afbeeldingen als voor items op het speelveld. De interface gebruikt dezelfde stijl voor de mijn-, stroom- en bedieningssymbolen.
+- Gecontroleerd in Chrome: alle 33 sprites zijn uniek en laden, inventaris en cursor hergebruiken de juiste afbeelding, en crafting, onderzoek, bouwbalk en Canvas renderen zonder fouten. Visueel bekeken op het werkelijke formaat van het craftmenu en in een tijdelijk overzicht. JavaScript-syntaxis en diff gecontroleerd.
+
+## Research en nieuwe machines (2026-12-01)
+Goedgekeurd plan: Factorio 2.0.77 als referentie voor zes technologieën, met een elektrisch 3×3-lab, rode en groene science packs, één gedeelde wachtrij, meerdere labs en behouden voortgang. De ontgrendelbare machines werken in de fabriek. Automation ontgrendelt ook de autocrafter en Advanced material processing de 2×2 steel furnace.
+
+- Technologiegegevens: https://github.com/wube/factorio-data/blob/2.0.77/base/prototypes/technology.lua. Gedeelde serverwachtrij, één actief project, originele aantallen/tijden, benodigde voorafgaande onderzoeken en voortgang per technologie. Labs werken parallel; een actief lab gebruikt 1 energie per seconde in het bestaande Fabriek.io-stroommodel.
+- T opent onderzoek. Rode science is direct maakbaar, groene science na onderzoek. Onderdelen komen via het craftmenu of een autocrafter; staal en bakstenen komen uit een oven. Steel furnace smelt dubbel zo snel en is 2×2. F wisselt tijdens het plaatsen van underground belts tussen ingang en uitgang.
+- Gecontroleerd: syntaxis, diff, alle bestaande multiplayer-, autocrafter-, pijp- en stroomtests. Tests met productiesimulatie dekten twee labs, stroomuitval en hervatten, alle kosten, twee soorten science, vrijspelen, labs voeden via inserter, smelten, ondergrondse aanvoer en 50/50-verdeling. Chrome dekte het onderzoeksvenster, wachtrij, vergrendelde recepten en labplaatsing.
+- Grenzen: voortgang is servergeheugen zoals de rest van de wereld. Een deels verbruikte pack blijft tijdens wisselen in het lab en verdwijnt als je het lab sloopt. De lange onderzoeken zijn versneld getest in de simulatie.
+
+## Gebouwen craften (2026-12-01)
+Goedgekeurd plan: alle elf gebouwen in het C-menu met de recepten uit de Factorio-basisgame en eventuele ontbrekende ingrediënten. Rechtsklik op een gebouw in de inventaris om het te plaatsen, met teruggave bij sloop. `/cheat` en `/ cheat` schakelen de oude gratis bouwbalk per speler om zonder chatbericht.
+
+- Handcraften en autocrafter gebruiken dezelfde serverrecepten. Alle ingrediënten bestonden al. IJzeren staven, koperdraad en basic chips zijn de equivalenten voor iron plates, copper cables en electronic circuits. De drie bestaande onderdelenrecepten behouden hun eigen aantallen.
+- Gebouwen zijn inventarisitems. Geldige plaatsing verbruikt er één, een ongeldige plaatsing verbruikt niets. Alleen uit inventaris geplaatste gebouwen worden bij sloop als item teruggegeven. De bouwcheat staat bij iedere nieuwe verbinding uit.
+- Gecontroleerd: alle elf recepten, invoer en uitvoer, bouwen en slopen, autocrafter, stille cheat afzonderlijk voor twee spelers, en gewone chat. Chrome bevestigd: kist craften uit gekapt hout, plaatsen vanuit inventaris, sloop en beide cheatcommando’s. Multiplayer-, pijp- en stroomtests slagen. Mobiele bediening is niet getest.
+
+## Bossen en hout (2026-12-01)
+Goedgekeurd plan: verspreide bossen met gevarieerde kruinen en schaduwen, bomen één voor één kappen, en hout als brandstof voor ovens en boilers. Twee hout vervangen één kool met dezelfde cyclustijd en opbrengst. Een brandstofslot bewaart één soort tegelijk.
+
+- De generator maakt twaalf bosgebieden op bestaand gras, met open plekken en vrije ruimte rond de spawn. Een boom geeft vier hout. Na de laatste hak verandert de tegel in gras en kan erop gebouwd worden.
+- Ovens en boilers gebruiken hout of kool. Handmatige invoer, banden en inserters behouden het brandstoftype, evenals terugpakken en sloop. De client tekent gevarieerde kruinen en schaduwen en toont hout in de inventaris en de machinepanelen.
+- Gecontroleerd: deterministische wereldgeneratie op vijf seeds met dezelfde water- en ertstegels, kappen en vrijmaken, brandstofverbruik en opbrengst per cyclus, itemtransport, sloop en bestaande multiplayer-, pijp- en stroomtests. Chrome toonde het bos en een muisklik leverde vier hout op zonder clientfout. Langdurige stresstest niet uitgevoerd.
+
+## Bugronde (2026-12-01)
+Goedgekeurd plan: bestaande tests op de echte gameserver draaien, bevestigde bugs herstellen, gericht hertesten en de resultaten vastleggen.
+
+- Inventaris en crafting: reststapels blijven oppakbaar, mijnen pauzeert bij een volle inventaris, craft-overloop valt op de grond en annuleren werkt per recept. Autocrafter houdt passende invoer bij een receptwissel en geeft overige invoer terug.
+- Logistiek: gedeeltelijke leveringen naar kist, miner en autocrafter laten de rest op de band staan. Item-ID's zijn uniek voor grond en banden. Inserters geven hun vastgehouden vaste item terug bij sloop.
+- Client en machines: beweging stopt bij focusverlies, één verbinding per joinpoging, lege minerbuffers en gewijzigde autocrafterlabels worden bijgewerkt. Stroompalen ontvangen nieuwe netwerk-ID's. Doorstromende pijpen blijven zichtbaar als een machine de hele instroom meteen opneemt.
+- Gecontroleerd: `node --check` voor alle JS en `git diff --check`. HTTP en WebSocket getest op een echte, telkens verse server (seed 1337). Multiplayer, chat, minen, autocrafter, pijprichtingen, stoomproductie en stroomnet inclusief sloop geslaagd. Pijp- en stroomtests geactualiseerd voor de huidige kaart. Gerichte tests met de productiecode dekten ook inventaris- en bandranden plus clientlogica.
+- Open: visuele controle in een browser en langdurige belasting met veel spelers en machines.
+
 ## Project
 Multiplayer Factorio-achtje, Node (express + ws). Server-geautoriseerd, 20 TPS. Map 120x90 (sinds 2026-11-27, was 60x45).
 

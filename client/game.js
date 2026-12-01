@@ -12,10 +12,15 @@ const ctx = canvas.getContext('2d');
 
 // ---------------- config (moet overeenkomen met server/world.js)
 const RES = {
+  science_red: { code: null, color: '#f36962', dark: '#8a302f' },
+  science_green: { code: null, color: '#79d597', dark: '#38744c' },
+  steel_plate: { code: null, color: '#9ab6cf', dark: '#455d72' },
+  stone_brick: { code: null, color: '#ac775f', dark: '#5e4035' },
   coal:   { code: 2, color: '#4a4a4a', dark: '#232323', light: '#787878', name: 'Kolen' },
   iron:   { code: 3, color: '#3f9b9b', dark: '#256e6e', light: '#84d8d8', name: 'IJzererts' },
   copper: { code: 4, color: '#96502c', dark: '#5e3018', light: '#cf8352', name: 'Kopererts' },
   stone:  { code: 5, color: '#9a9a92', dark: '#6f6f68', light: '#d0d0c6', name: 'Steen' },
+  wood:   { code: 6, color: '#ad7443', dark: '#624128', light: '#e1ae70', name: 'Hout' },
   copper_ingot: { code: null, color: '#e08a4a', dark: '#8a4a24', light: '#ffb37a', name: 'Koperen staaf' },
   iron_ingot:   { code: null, color: '#c0c0cc', dark: '#6f6f78', light: '#f0f0f5', name: 'IJzeren staaf' },
   copper_wire:  { code: null, color: '#d8b04a', dark: '#8a6a1f', light: '#ffe08a', name: 'Koperdraad' },
@@ -24,34 +29,45 @@ const RES = {
   water:        { code: null, color: '#4aa3ff', dark: '#1e4f8a', light: '#9fd4ff', name: 'Water' },
   steam:        { code: null, color: '#d8dde5', dark: '#7a8088', light: '#ffffff', name: 'Stoom' },
 };
-// item-catalogus voor iconen/labels (Factorio-achtig); dekt alle craft-/droop-items
+// Artikelnamen voor inventaris, crafting en machinepanelen.
 const ITEMS = {
-  coal:          { name: 'Kolen',         icon: '⚫' },
-  iron:          { name: 'IJzererts',     icon: '🟫' },
-  copper:        { name: 'Kopererts',     icon: '🟪' },
-  stone:         { name: 'Steen',         icon: '🪨' },
-  copper_ingot:  { name: 'Koperen staaf', icon: '🟧' },
-  iron_ingot:    { name: 'IJzeren staaf', icon: '⬜' },
-  copper_wire:   { name: 'Koperdraad',    icon: '➰' },
-  basic_chip:    { name: 'Basic chip',    icon: '🟩' },
-  gear:          { name: 'Tandwiel (×2)', icon: '⚙️' },
-  water:         { name: 'Water',         icon: '💧' },
-  steam:         { name: 'Stoom',         icon: '💨' },
+  science_red: { name: 'Rode science' },
+  science_green: { name: 'Groene science' },
+  steel_plate: { name: 'Stalen plaat' },
+  stone_brick: { name: 'Baksteen' },
+  coal:          { name: 'Kolen' },
+  iron:          { name: 'IJzererts' },
+  copper:        { name: 'Kopererts' },
+  stone:         { name: 'Steen' },
+  wood:          { name: 'Hout' },
+  copper_ingot:  { name: 'Koperen staaf' },
+  iron_ingot:    { name: 'IJzeren staaf' },
+  copper_wire:   { name: 'Koperdraad' },
+  basic_chip:    { name: 'Basic chip' },
+  gear:          { name: 'Tandwiel' },
+  water:         { name: 'Water' },
+  steam:         { name: 'Stoom' },
 };
-const itemIcon = (id) => (ITEMS[id] ? ITEMS[id].icon : '❓');
 const itemName = (id) => (ITEMS[id] ? ITEMS[id].name : id);
 // hand-craft recepten (moet overeenkomen met de server-CRAFT)
-const CRAFT_UI = [
-  { id: 'copper_wire', inputs: [['copper_ingot', 1]] },
-  { id: 'basic_chip',  inputs: [['iron_ingot', 1], ['copper_wire', 1]] },
-  { id: 'gear',        inputs: [['iron_ingot', 1]] },
+let CRAFT_UI = [
+  { id: 'copper_wire', n: 1, inputs: [['copper_ingot', 1]] },
+  { id: 'basic_chip',  n: 1, inputs: [['iron_ingot', 1], ['copper_wire', 1]] },
+  { id: 'gear',        n: 2, inputs: [['iron_ingot', 1]] },
 ];
 const AC_CRAFT_TIME = 1000; // ms per autocrafter-item (zelfde tempo als hand-craften)
 const T_WATER = 1;
+const T_TREE = RES.wood.code;
+const T_OIL = 7;
 const PLAYER_SPEED = 4.2;
 
 // ---------------- staat
 let ws, joined = false;
+let cheatEnabled = false;
+let technologies = {};
+let researchState = { queue: [], progress: {}, completed: [] };
+let techByRecipe = {};
+let craftCounts = {};
 let world = null;            // {w,h,tiles:Uint8Array,amount:Float32Array}
 let myId = null;
 let self = null;             // de eigen speler (locally)
@@ -71,6 +87,7 @@ let lastT = performance.now();
 let buildingMap = new Map();   // "x,y" -> building (miner staat op linkerboven)
 let buildingsById = new Map(); // id -> building
 let beltItems = new Map();     // id -> {id,res,n,x,y,tx,ty}
+let beltCargoInputs = new Map();
 let pipeState = {};            // buildingId -> {w:water,s:stoom} (bepaalt pijp-animatie)
 let netEnergy = {};            // netId -> energie in het stroomnet (laatste sync)
 let placing = null;           // {type, rot} van de machine die we plaatsen
@@ -79,19 +96,32 @@ let hotbarEls = [];
 const DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]]; // 0=rechts,1=omlaag,2=links,3=omhoog
 const MINER_CAP = 64;
 const BUILD_DEFS = {
-  miner:    { name: 'Miner',    size: 2, icon: '⛏️' },
-  chest:    { name: 'Kist',     size: 1, icon: '📦' },
-  inserter: { name: 'Inserter', size: 1, icon: '🦾' },
-  belt:     { name: 'Loopband', size: 1, icon: '➡️' },
-  oven:     { name: 'Oven',     size: 1, icon: '🔥' },
-  autocrafter: { name: 'Autocrafter', size: 2, icon: '🏭' },
-  pump:      { name: 'Waterpomp',       size: 1, icon: '💧' },
-  pipe:      { name: 'Pijp',            size: 1, icon: '🟦' },
-  boiler:    { name: 'Boiler',          size: 2, icon: '♨️' },
-  generator: { name: 'Stoomgenerator',  size: 2, icon: '⚡' },
-  pole:      { name: 'Stroompaal',      size: 1, icon: '🗼' },
+  miner:    { name: 'Miner',    size: 2 },
+  chest:    { name: 'Kist',     size: 1 },
+  inserter: { name: 'Inserter', size: 1 },
+  belt:     { name: 'Loopband', size: 1 },
+  oven:     { name: 'Oven',     size: 1 },
+  autocrafter: { name: 'Autocrafter', size: 2 },
+  pump:      { name: 'Waterpomp',       size: 1 },
+  pipe:      { name: 'Pijp',            size: 1 },
+  boiler:    { name: 'Boiler',          size: 2 },
+  generator: { name: 'Stoomgenerator',  size: 2 },
+  pole:      { name: 'Stroompaal',      size: 1 },
+  lab:       { name: 'Onderzoekslab', size: 3 },
+  inserter_long: { name: 'Long-handed inserter', size: 1 },
+  inserter_fast: { name: 'Fast inserter', size: 1 },
+  underground: { name: 'Underground belt', size: 1 },
+  splitter: { name: 'Splitter', size: 2 },
+  steel_furnace: { name: 'Steel furnace', size: 2 },
+  ...Industry.buildings,
 };
-const slotRegistry = new Map(); // slot-element -> {kind, id, slot}
+Object.assign(ITEMS, BUILD_DEFS, Object.fromEntries(Object.entries(Industry.names).map(([id, name]) => [id, { name }])));
+for (const id of Object.keys(BUILD_DEFS)) RES[id] = { code: null, color: '#91a5b7', dark: '#344959' };
+const ASSEMBLERS = new Set(['autocrafter', 'assembler2']);
+const PROCESSORS = new Set(['oil_refinery', 'chemical_plant']);
+const OVENS = new Set(['oven', 'steel_furnace']);
+const INSERTERS = { inserter: { len: .50, swing: .10, color: '#7a8896' }, inserter_long: { len: 1.40, swing: .14, color: '#ba5d53' }, inserter_fast: { len: .50, swing: .24, color: '#5a9ed6' }, inserter_stack: { len: .55, swing: .25, color: '#83ae60' } };
+const slotRegistry = new WeakMap(); // slot-element -> {kind, id, slot}
 let fps = 0, fpsAcc = 0, fpsN = 0;
 
 const TILE = 32; // pixels per tegel bij zoom 1
@@ -144,6 +174,7 @@ function connect(name) {
           tiles: new Uint8Array(m.world.tiles),
           amount: new Float32Array(m.world.amount),
           spawn: m.world.spawn,
+          oil: m.world.oil || {},
           patches: m.world.patches || [],
         };
         tilePatch = new Int32Array(world.w * world.h).fill(-1);
@@ -152,13 +183,32 @@ function connect(name) {
         });
         patchUnits = new Array(world.patches.length).fill(null);
         myId = m.you;
+        technologies = m.technologies || {};
+        techByRecipe = Object.fromEntries(Object.entries(technologies).flatMap(([tech, data]) => data.unlocks.map((id) => [id, tech])));
+        researchState = m.research || researchState;
+        buildResearchPanel();
+        renderResearch();
+        if (m.recipes) {
+          CRAFT_UI = Object.entries(m.recipes).map(([id, r]) => ({ id, inputs: Object.entries(r.inputs), n: r.output.n, ms: r.ms, machineOnly: r.machineOnly }));
+          buildCraftPanel();
+        }
+        setCheatMode(m.cheat === true);
         const me = m.players.find((b) => b.id === m.you);
         for (const d of (m.dropped || [])) dropped.set(d.id, d);
         for (const b of (m.buildings || [])) applyBuilding(b);
-        for (const it of (m.beltitems || [])) beltItems.set(it.id, it);
+        receiveBeltItems(m.beltitems || []);
         for (const b of m.players) if (b.id !== m.you) addPlayer(b);
         ensureSelf();
-        if (me) { self.inv = me.inv; self.name = me.name; self.tx = me.x; self.ty = me.y; self.x = me.x; self.y = me.y; }
+        if (me) {
+          self.inv = me.inv;
+          resizeInventory(me.inv.slots.length);
+          self.name = me.name;
+          self.color = me.color || playerColor(myId);
+          self.car = me.car;
+          self.tx = self.x = me.x;
+          self.ty = self.y = me.y;
+        }
+        renderInventory();
         camera.x = self.x; camera.y = self.y;
         document.getElementById('join').style.display = 'none';
         joined = true;
@@ -174,11 +224,11 @@ function connect(name) {
       case 'pos': {
         for (const b of m.players) {
           if (b.id === myId) {
-            self.tx = b.x; self.ty = b.y;
+            self.tx = b.x; self.ty = b.y; self.car = b.car;
             self.mine = !!b.mining; self.mt = b.mt; self.craft = b.craft || 0;
           } else {
             const p = players.get(b.id) || addPlayer(b);
-            p.tx = b.x; p.ty = b.y; p.mt = b.mt; p.mining = b.mining; p.craft = b.craft || 0;
+            p.tx = b.x; p.ty = b.y; p.car = b.car; p.mt = b.mt; p.mining = b.mining; p.craft = b.craft || 0;
           }
         }
         break;
@@ -192,6 +242,8 @@ function connect(name) {
         if (pid != null && world.patches && world.patches[pid]) {
           const patch = world.patches[pid];
           const frac = m.max > 0 ? m.left / m.max : 0;
+          const first = patch.idxs[0];
+          const detailChanged = world.tiles[first] === T_TREE || Math.ceil(world.amount[first] * 4) !== Math.ceil(Math.fround(frac) * 4);
           for (const t of patch.idxs) world.amount[t] = frac;
           patchUnits[pid] = { left: m.left, max: m.max };
           if (m.cleared) {
@@ -200,25 +252,38 @@ function connect(name) {
               mineTarget = null; send({ t: 'stopmine' });
             }
           }
+          if (detailChanged || m.cleared) WorldArt.invalidate(world, patch.idxs);
         } else {
           const idx = m.y * world.w + m.x;
           if (m.cleared) { world.tiles[idx] = 0; world.amount[idx] = 0; }
           else if (world.amount[idx] != null) world.amount[idx] = m.left;
+          if (idx >= 0 && idx < world.tiles.length) WorldArt.invalidate(world, [idx]);
           if (m.cleared && mineTarget && mineTarget.x === m.x && mineTarget.y === m.y) mineTarget = null;
         }
         break;
       }
       case 'chat': addChat(m.from, m.text, false); break;
+      case 'ai': receiveHelpReply(m); break;
+      case 'cheat': setCheatMode(m.enabled === true); break;
+      case 'research': updateResearch(m.state); break;
       case 'drop': dropped.set(m.item.id, m.item); break;
       case 'pickup': dropped.delete(m.id); break;
       case 'inv': {
-        if (self) self.inv = m.inv;
+        if (self) {
+          self.inv = m.inv;
+          resizeInventory(m.inv.slots.length);
+          renderInventory();
+        }
+        if (placing && !placing.free && !m.inv.slots.some((slot) => slot?.id === placing.type)) {
+          placing = null;
+          updateHotbar();
+        }
         break;
       }
       case 'place': applyBuilding(m.b); break;
       case 'remove': removeBuilding(m.id); break;
       case 'bupdate': updateBuilding(m); break;
-      case 'belts': beltItems = new Map((m.items || []).map((it) => [it.id, it])); pipeState = m.pipes || {}; break;
+      case 'belts': receiveBeltItems(m.items || []); pipeState = m.pipes || {}; break;
       case 'nets': netEnergy = { ...m.nets }; if (openPanel) renderPanel(); break;
       case 'perr': toast(m.msg); break;
     }
@@ -226,13 +291,15 @@ function connect(name) {
 
   ws.onclose = () => {
     if (joined) setTimeout(() => location.reload(), 1200);
+    else toast('Kan geen verbinding maken met de server. Probeer opnieuw.');
   };
 }
 
 function addPlayer(b) {
   const p = {
     id: b.id, name: b.name, x: b.x, y: b.y, tx: b.x, ty: b.y,
-    color: playerColor(b.id), mt: null, mining: false,
+    color: b.color || playerColor(b.id), car: b.car, mt: null, mining: false,
+    facing: 'south', step: 0, stride: 0,
   };
   players.set(b.id, p);
   return p;
@@ -242,6 +309,7 @@ function ensureSelf() {
   if (self) return;
   self = { id: myId, name: '', x: world.spawn.x, y: world.spawn.y,
            tx: world.spawn.x, ty: world.spawn.y,
+           color: playerColor(myId), facing: 'south', step: 0, stride: 0,
            inv: { slots: new Array(16).fill(null), cursor: null }, mt: null, mine: false };
 }
 
@@ -252,9 +320,13 @@ function bpKey(x, y) { return x + ',' + y; }
 
 // footprint van een type op (x,y)
 function footprint(type, x, y, rot = 0) {
-  if (type === 'miner' || type === 'autocrafter') return [[x, y], [x + 1, y], [x, y + 1], [x + 1, y + 1]];
-  // boiler 2x2
-  if (type === 'boiler') return [[x, y], [x + 1, y], [x, y + 1], [x + 1, y + 1]];
+  const size = BUILD_DEFS[type].size;
+  if (type !== 'generator' && Industry.beltKind(type) !== 'splitter' && size > 1) {
+    const fp = [];
+    for (let dy = 0; dy < size; dy++) for (let dx = 0; dx < size; dx++) fp.push([x + dx, y + dy]);
+    return fp;
+  }
+  if (Industry.beltKind(type) === 'splitter') return [[x, y], [x + rot % 2, y + 1 - rot % 2]];
   // stoomgenerator 2x6: even rot = 6 breed x 2 hoog, oneven rot = 2 breed x 6 hoog
   if (type === 'generator') {
     const fp = [];
@@ -276,25 +348,28 @@ function placeValid(type, x, y, rot = 0) {
     const wx = x + dx, wy = y + dy;
     if (wx < 0 || wy < 0 || wx >= world.w || wy >= world.h) return false;
     if (world.tiles[wy * world.w + wx] !== T_WATER) return false;
-    if (world.tiles[y * world.w + x] === T_WATER) return false;
+    const land = world.tiles[y * world.w + x];
+    if (land === T_WATER || land === T_TREE || land === T_OIL) return false;
     if (buildingMap.has(bpKey(x, y)) || buildingMap.has(bpKey(wx, wy))) return false;
     if (self && Math.abs(self.x - (x + 0.5)) < 0.7 && Math.abs(self.y - (y + 0.5)) < 0.7) return false;
     return true;
   }
   for (const [fx, fy] of footprint(type, x, y, rot)) {
     if (fx < 0 || fy < 0 || fx >= world.w || fy >= world.h) return false;
-    if (world.tiles[fy * world.w + fx] === T_WATER) return false;
+    const code = world.tiles[fy * world.w + fx];
+    if (code === T_WATER || code === T_TREE || (code === T_OIL && type !== 'pumpjack')) return false;
     if (buildingMap.has(bpKey(fx, fy))) return false;
     for (const p of players.values()) {
       if (Math.abs(p.x - (fx + 0.5)) < 0.7 && Math.abs(p.y - (fy + 0.5)) < 0.7) return false;
     }
     if (self && Math.abs(self.x - (fx + 0.5)) < 0.7 && Math.abs(self.y - (fy + 0.5)) < 0.7) return false;
   }
+  if (type === 'pumpjack' && world.tiles[(y + 1) * world.w + x + 1] !== T_OIL) return false;
   // miner moet op erts staan
   if (type === 'miner') {
     let onOre = false;
     for (const [fx, fy] of footprint(type, x, y, rot)) {
-      if (world.tiles[fy * world.w + fx] > T_WATER) onOre = true;
+      if (world.tiles[fy * world.w + fx] > T_WATER && world.tiles[fy * world.w + fx] < T_TREE) onOre = true;
     }
     if (!onOre) return false;
   }
@@ -308,9 +383,13 @@ function buildingAtTile(tx, ty) {
 
 // ---------------- machines: render
 // Machines die stroom verbruiken (spiegel van server POWER_CONSUMERS; geen pomp!) — zonder stroom flitst er een ⚡
-const POWER_CONSUMERS = new Set(['miner', 'inserter', 'autocrafter']);
+const POWER_CONSUMERS = new Set(['miner', ...Object.keys(INSERTERS), ...ASSEMBLERS, 'lab', ...Object.keys(Industry.buildings).filter((id) => Industry.buildings[id].power)]);
 
 // Flitsend ⚡-badge op machines zonder stroom (geen net of leeg net)
+function hasBurnableFuel(b) {
+  return b.fuel >= (b.fuelId === 'wood' ? 2 : 1);
+}
+
 function drawPowerWarning(b, cx, cy, ts, t) {
   const ok = b.net != null && (netEnergy[b.net] || 0) > 0;
   if (ok) return;
@@ -326,50 +405,134 @@ function drawPowerWarning(b, cx, cy, ts, t) {
   ctx.globalAlpha = blink;
   ctx.fillStyle = 'rgba(150, 30, 30, 0.75)';
   ctx.beginPath(); ctx.arc(px, py - ts * 0.75, ts * 0.34, 0, 7); ctx.fill();
-  ctx.fillStyle = '#ffe066';
-  ctx.font = `${Math.max(11, ts * 0.45)}px Segoe UI, sans-serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('⚡', px, py - ts * 0.75);
+  ItemIcons.draw(ctx, 'power', px, py - ts * 0.75, Math.max(12, ts * 0.52));
   ctx.restore();
+}
+
+function drawBelt(b, sx, sy, ts, t, valid) {
+  const inputs = BeltPath.inputs(b, buildingAtTile);
+  const cargo = beltCargoInputs.get(bpKey(b.x, b.y));
+  if (cargo) for (const direction of cargo) if (!inputs.includes(direction)) inputs.push(direction);
+  const main = inputs.includes(b.rot) ? b.rot : inputs[0];
+  const point = {};
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.scale(ts, ts);
+  ctx.lineCap = 'butt';
+  ctx.beginPath();
+  for (const direction of inputs) {
+    BeltPath.point(b.rot, direction, 0, point);
+    ctx.moveTo(point.x, point.y);
+    BeltPath.point(b.rot, direction, 1, point);
+    ctx.quadraticCurveTo(0, 0, point.x, point.y);
+  }
+  ctx.strokeStyle = '#202a29';
+  ctx.lineWidth = .82;
+  ctx.stroke();
+  ctx.strokeStyle = valid ? '#67716b' : '#9d6559';
+  ctx.lineWidth = .74;
+  ctx.stroke();
+  ctx.strokeStyle = valid ? '#2e3b3d' : '#553431';
+  ctx.lineWidth = .58;
+  ctx.stroke();
+
+  for (const direction of inputs) {
+    const end = direction === main ? 1 : .53;
+    const phase = ((t * (b.type === 'belt_fast' ? 3.2 : 1.6)) % .25 + .25) % .25;
+    for (let u = phase; u < end; u += .25) {
+      BeltPath.point(b.rot, direction, u, point);
+      ctx.save();
+      ctx.translate(point.x, point.y);
+      ctx.rotate(point.angle);
+      ctx.strokeStyle = '#151d1f99';
+      ctx.lineWidth = .026;
+      ctx.beginPath(); ctx.moveTo(0, -.26); ctx.lineTo(0, .26); ctx.stroke();
+      ctx.strokeStyle = valid ? (b.type === 'belt_fast' ? '#e57563' : '#d9af66') : '#c98773';
+      ctx.lineWidth = .037;
+      ctx.beginPath(); ctx.moveTo(-.058, -.085); ctx.lineTo(.027, 0); ctx.lineTo(-.058, .085); ctx.stroke();
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+}
+
+function drawFluidPorts(b, cx, cy, ts, valid) {
+  for (const [x, y] of footprint(b.type, b.x, b.y, b.rot)) {
+    const sx = (x + .5 - cx) * ts + innerWidth / 2;
+    const sy = (y + .5 - cy) * ts + innerHeight / 2;
+    for (const [dx, dy] of DIRS) {
+      const neighbor = buildingAtTile(x + dx, y + dy);
+      if (neighbor?.type !== 'pipe') continue;
+      const state = pipeState[neighbor.id];
+      const fluid = state?.s ? '#d9e7e7' : state?.w ? '#70bfd0' : '#829496';
+      ctx.save();
+      ctx.translate(sx + dx * ts * .5, sy + dy * ts * .5);
+      ctx.rotate(Math.atan2(dy, dx));
+      WorldArt.chassis(ctx, -ts * .19, -ts * .215, ts * .38, ts * .43, 'iron', valid);
+      ctx.fillStyle = valid ? fluid : '#996053';
+      ctx.fillRect(-ts * .23, -ts * .105, ts * .46, ts * .21);
+      ctx.fillStyle = '#e5eee77c';
+      ctx.fillRect(-ts * .22, -ts * .092, ts * .44, ts * .035);
+      ctx.restore();
+    }
+  }
+}
+
+function drawIndustry(b, cx, cy, ts, t, valid) {
+  const def = BUILD_DEFS[b.type];
+  const cxOffset = def.size / 2;
+  const sx = ((b.car?.vx ?? b.x + cxOffset) - cx) * ts + innerWidth / 2;
+  const sy = ((b.car?.vy ?? b.y + cxOffset) - cy) * ts + innerHeight / 2;
+  const w = ts * def.size;
+  if (b.type === 'car') {
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate((b.car?.heading ?? b.rot * Math.PI / 2) + Math.PI / 2);
+    ItemIcons.draw(ctx, 'car', 0, 0, ts * 1.28);
+    ctx.restore();
+    return;
+  }
+  const finish = b.type === 'oil_refinery' ? 'copper' : b.type === 'storage_tank' ? 'steel' : 'teal';
+  WorldArt.staticMachine(ctx, b.type, sx, sy, w, w, valid, finish, .99);
+  const state = b.industry || {};
+  for (const port of Industry.fluidPorts({ ...b, ...state })) {
+    const [dx, dy] = [port.x + .5 - b.x - cxOffset, port.y + .5 - b.y - cxOffset];
+    const px = sx + (dx - Math.sign(dx) * (Math.abs(dx) > Math.abs(dy) ? .56 : 0)) * ts;
+    const py = sy + (dy - Math.sign(dy) * (Math.abs(dy) > Math.abs(dx) ? .56 : 0)) * ts;
+    const contents = pipeState[buildingAtTile(port.x, port.y)?.id];
+    const fluid = state.tank?.id || port.id || contents?.f || (contents?.w ? 'water' : contents?.s ? 'steam' : null);
+    ctx.fillStyle = '#28333a';
+    ctx.beginPath(); ctx.arc(px, py, ts * .205, 0, 7); ctx.fill();
+    ctx.fillStyle = Industry.liquids[fluid] || '#869497';
+    ctx.beginPath(); ctx.arc(px, py, ts * .126, 0, 7); ctx.fill();
+  }
+  if (state.running) {
+    ctx.fillStyle = 'rgba(242,192,109,' + (.7 + .25 * Math.sin(t * 5 + b.id)) + ')';
+    ctx.beginPath(); ctx.arc(sx + w * .27, sy + w * .24, ts * .09, 0, 7); ctx.fill();
+  }
 }
 
 function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
   const { x, y, type, rot } = b;
+  const kind = Industry.beltKind(type);
   if (type === 'miner') {
-    // 2x2 doos
-    const sx = (x + 1 - cx) * ts + innerWidth / 2;       // midden van 2x2
+    const sx = (x + 1 - cx) * ts + innerWidth / 2;
     const sy = (y + 1 - cy) * ts + innerHeight / 2;
-    const w = ts * 2;
-    ctx.globalAlpha = ghost ? 0.55 : 1;
-    ctx.fillStyle = valid ? '#5a4636' : '#7a3030';
-    ctx.fillRect(sx - w / 2, sy - w / 2, w, w);
-    ctx.strokeStyle = valid ? '#2c2318' : '#3a1414';
-    ctx.lineWidth = Math.max(2, ts * 0.08);
-    ctx.strokeRect(sx - w / 2, sy - w / 2, w, w);
-    // tandwiel
-    ctx.fillStyle = valid ? '#c9a86a' : '#e07070';
-    ctx.beginPath(); ctx.arc(sx, sy, ts * 0.42, 0, 7); ctx.fill();
-    ctx.fillStyle = valid ? '#5a4636' : '#7a3030';
-    ctx.beginPath(); ctx.arc(sx, sy, ts * 0.2, 0, 7); ctx.fill();
+    ctx.globalAlpha = ghost ? .6 : 1;
+    WorldArt.staticMachine(ctx, type, sx, sy, ts * 2, ts * 2, valid, 'iron', 1.13);
     ctx.globalAlpha = 1;
-    if (!ghost) drawPowerWarning(b, cx, cy, ts, t); // miner = stroomverbruiker
+    if (!ghost) drawPowerWarning(b, cx, cy, ts, t);
     return;
   }
   const sx = (x + 0.5 - cx) * ts + innerWidth / 2;
   const sy = (y + 0.5 - cy) * ts + innerHeight / 2;
   ctx.globalAlpha = ghost ? 0.6 : 1;
   if (type === 'chest') {
-    ctx.fillStyle = valid ? '#8a5a2b' : '#7a3030';
-    ctx.fillRect(sx - ts * 0.4, sy - ts * 0.36, ts * 0.8, ts * 0.72);
-    ctx.strokeStyle = valid ? '#4a2f14' : '#3a1414';
-    ctx.lineWidth = Math.max(1.5, ts * 0.06);
-    ctx.strokeRect(sx - ts * 0.4, sy - ts * 0.36, ts * 0.8, ts * 0.72);
-    ctx.strokeStyle = valid ? '#c9a86a' : '#e07070';
-    ctx.beginPath(); ctx.moveTo(sx - ts * 0.4, sy); ctx.lineTo(sx + ts * 0.4, sy); ctx.stroke();
-  } else if (type === 'inserter') {
-    // base
-    ctx.fillStyle = valid ? '#7a8896' : '#8a5050';
+    WorldArt.staticMachine(ctx, type, sx, sy, ts, ts, valid, 'wood', 1.17);
+  } else if (INSERTERS[type]) {
+    const arm = INSERTERS[type];
+    WorldArt.chassis(ctx, sx - ts * .41, sy - ts * .41, ts * .82, ts * .82, 'iron', valid);
+    ctx.fillStyle = valid ? arm.color : '#8a5050';
     ctx.beginPath(); ctx.arc(sx, sy, ts * 0.26, 0, 7); ctx.fill();
     ctx.fillStyle = valid ? '#4a5560' : '#5a3030';
     ctx.beginPath(); ctx.arc(sx, sy, ts * 0.14, 0, 7); ctx.fill();
@@ -382,22 +545,26 @@ function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
     const frontAngle = Math.atan2(d[1], d[0]);
     const target = b.buf ? 1 : 0;
     if (b._swing == null) b._swing = target;
-    b._swing += (target - b._swing) * 0.10; // ~500ms om doel te bereiken
+    b._swing += (target - b._swing) * arm.swing; // ~500ms om doel te bereiken
     if (Math.abs(target - b._swing) < 0.01) b._swing = target;
     const swing = b._swing;
     const holding = !!b.buf;
     const ang = frontAngle + swing * Math.PI;
-    const len = ts * 0.5;
+    const len = ts * arm.len;
     const ax = sx + Math.cos(ang) * len;
     const ay = sy + Math.sin(ang) * len;
 
-    // arm-staaf
-    ctx.strokeStyle = valid ? '#b8c4d0' : '#d08080';
-    ctx.lineWidth = Math.max(3, ts * 0.13);
+    // De metalen grijparm houdt zijn bestaande draaianimatie.
     ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(sx, sy);
-    ctx.lineTo(ax, ay);
+    ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ax, ay);
+    ctx.strokeStyle = '#252b2b';
+    ctx.lineWidth = Math.max(4, ts * .22);
+    ctx.stroke();
+    ctx.strokeStyle = valid ? arm.color : '#ad6c63';
+    ctx.lineWidth = Math.max(3, ts * .15);
+    ctx.stroke();
+    ctx.strokeStyle = '#efead194';
+    ctx.lineWidth = Math.max(.8, ts * .037);
     ctx.stroke();
 
     // tang (gripper) aan het uiteinde: twee pootjes in een V
@@ -417,96 +584,90 @@ function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
     ctx.beginPath(); ctx.arc(ax, ay, Math.max(2, ts * 0.07), 0, 7); ctx.fill();
 
     // vastgehouden item: alleen zichtbaar wanneer de inserter écht een item vasthoudt
-    if (holding && RES[b.buf.res]) {
-      const r = RES[b.buf.res];
-      const s = ts * 0.24;
+    if (holding && ITEMS[b.buf.res]) {
       const hx = ax + Math.cos(ang) * ts * 0.18;
       const hy = ay + Math.sin(ang) * ts * 0.18;
-      ctx.fillStyle = r.color;
-      ctx.fillRect(hx - s / 2, hy - s / 2, s, s);
-      ctx.strokeStyle = r.dark;
-      ctx.lineWidth = Math.max(1, ts * 0.045);
-      ctx.strokeRect(hx - s / 2, hy - s / 2, s, s);
+      ItemIcons.draw(ctx, b.buf.res, hx, hy, Math.max(10, ts * 0.39));
     }
     ctx.lineCap = 'butt';
-  } else if (type === 'belt') {
-    const d = DIRS[rot % 4];
-    // band-oppervlak
-    ctx.fillStyle = valid ? '#3a3f47' : '#5a3030';
-    ctx.fillRect(sx - ts / 2, sy - ts / 2, ts, ts);
-    ctx.strokeStyle = valid ? '#20242a' : '#301414';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(sx - ts / 2, sy - ts / 2, ts, ts);
-
-    // roloppervlak (iets donkerder, loopt breed langs de richting)
-    const half = ts * 0.16;
-    ctx.save();
-    ctx.beginPath();
-    if (d[0] !== 0) ctx.rect(sx - ts / 2, sy - half, ts, half * 2);
-    else            ctx.rect(sx - half, sy - ts / 2, half * 2, ts);
-    ctx.clip();
-    ctx.fillStyle = valid ? '#2a2e35' : '#421818';
-    ctx.fillRect(sx - ts / 2, sy - ts / 2, ts, ts);
-    ctx.restore();
-
-    // rollende chevrons in de transport-richting
-    const horiz = d[0] !== 0;
-    const spacing = ts * 0.5;
-    // rool in de transport-richting: teken op de as, met teken van de richting
-    const dirSign = horiz ? d[0] : d[1];
-    const scroll = (((t * 24 + b.id) * dirSign) % spacing + spacing) % spacing; // 0..spacing
-    const chev = ts * 0.14;
-    ctx.strokeStyle = valid ? 'rgba(255,212,121,0.85)' : 'rgba(224,112,112,0.85)';
-    ctx.lineWidth = Math.max(2, ts * 0.07);
-    ctx.lineCap = 'round';
-    for (let s = -ts / 2 + scroll; s < ts / 2; s += spacing) {
-      if (horiz) {
-        const px = sx + s, py = sy;
-        // V-vorm die in d[0]-richting wijst
-        const px2 = d[0];
-        ctx.beginPath();
-        ctx.moveTo(px - px2 * chev, py - chev);
-        ctx.lineTo(px, py);
-        ctx.lineTo(px - px2 * chev, py + chev);
-        ctx.stroke();
+  } else if (type === 'lab') {
+    const bx = sx + ts, by = sy + ts;
+    const frame = ts * 2.82;
+    WorldArt.chassis(ctx, bx - frame / 2, by - frame / 2, frame, frame, 'teal', valid);
+    const glass = ctx.createRadialGradient(bx - ts * .36, by - ts * .5, 0, bx, by, ts * 1.08);
+    glass.addColorStop(0, '#66868c');
+    glass.addColorStop(.55, '#3c6169');
+    glass.addColorStop(1, '#1d303b');
+    ctx.fillStyle = glass;
+    ctx.beginPath(); ctx.arc(bx, by - ts * 0.09, ts * 1.03, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#a0bab3';
+    ctx.lineWidth = Math.max(1.2, ts * .045);
+    ctx.beginPath(); ctx.arc(bx, by - ts * 0.09, ts * 0.94, 0, Math.PI * 2); ctx.stroke();
+    for (const [i, id] of ['science_red', 'science_green'].entries()) {
+      const px = bx + (i - 0.5) * ts * 0.73;
+      const filled = b.science?.some((slot) => slot.id === id && (slot.n > 0 || slot.charge > 0));
+      ctx.fillStyle = '#6e9aaf';
+      ctx.fillRect(px - ts * 0.085, by - ts * 0.54, ts * 0.17, ts * 0.27);
+      ctx.beginPath();
+      ctx.moveTo(px - ts * 0.08, by - ts * 0.40);
+      ctx.lineTo(px - ts * 0.27, by + ts * 0.18);
+      ctx.lineTo(px + ts * 0.27, by + ts * 0.18);
+      ctx.lineTo(px + ts * 0.08, by - ts * 0.40);
+      ctx.closePath();
+      ctx.fillStyle = filled ? RES[id].color : '#395866';
+      ctx.fill();
+    }
+    ctx.strokeStyle = '#d7e8d98c';
+    ctx.lineWidth = Math.max(1, ts * .065);
+    ctx.beginPath(); ctx.arc(bx, by - ts * .09, ts * .78, Math.PI * 1.12, Math.PI * 1.65); ctx.stroke();
+    const tech = technologies[researchState.queue[0]];
+    const active = !ghost && netEnergy[b.net] > 0 && tech?.packs.every((id) =>
+      b.science.some((slot) => slot.id === id && (slot.n > 0 || slot.charge > 0)));
+    ctx.fillStyle = active ? '#74dcd2' : '#54727f';
+    ctx.fillRect(bx - ts * 0.40, by + ts * 1.05, ts * 0.80, ts * 0.08);
+  } else if (kind === 'underground' || kind === 'splitter') {
+    for (const [fx, fy] of footprint(type, x, y, rot)) {
+      const px = (fx + 0.5 - cx) * ts + innerWidth / 2;
+      const py = (fy + 0.5 - cy) * ts + innerHeight / 2;
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(rot * Math.PI / 2);
+      WorldArt.chassis(ctx, -ts * .5, -ts * .43, ts, ts * .86, 'iron', valid);
+      ctx.fillStyle = type.endsWith('_fast') ? '#c36557' : '#d0a45f';
+      ctx.fillRect(-ts * 0.38, -ts * 0.31, ts * 0.76, ts * 0.12);
+      ctx.fillRect(-ts * 0.38, ts * 0.19, ts * 0.76, ts * 0.12);
+      ctx.fillStyle = '#13232b';
+      if (kind === 'underground') {
+        const end = b.exit ? -ts * .47 : ts * .14;
+        ctx.fillRect(end, -ts * .36, ts * .33, ts * .72);
+        WorldArt.chassis(ctx, end + ts * .03, -ts * .35, ts * .27, ts * .15, 'copper', valid);
       } else {
-        const px = sx, py = sy + s;
-        const py2 = d[1];
-        ctx.beginPath();
-        ctx.moveTo(px - chev, py - py2 * chev);
-        ctx.lineTo(px, py);
-        ctx.lineTo(px + chev, py - py2 * chev);
-        ctx.stroke();
+        WorldArt.chassis(ctx, -ts * .13, -ts * .5, ts * .24, ts, 'copper', valid);
       }
+      ctx.fillStyle = '#ffdf91';
+      ctx.beginPath(); ctx.moveTo(ts * 0.17, 0); ctx.lineTo(-ts * 0.11, -ts * 0.12); ctx.lineTo(-ts * 0.11, ts * 0.12); ctx.closePath(); ctx.fill();
+      ctx.restore();
     }
-    ctx.lineCap = 'butt';
+  } else if (kind === 'belt') {
+    drawBelt(b, sx, sy, ts, t, valid);
   } else if (type === 'pump') {
-    // 1x2: landhelft op (x,y), waterhelft in de rot-richting
-    const d = DIRS[rot % 4];
-    const seed = b.id || 0;
-    // waterhelft: donkerblauw met pulserende waterplons
-    const wx = x + d[0], wy = y + d[1];
-    const sxx = (wx + 0.5 - cx) * ts + innerWidth / 2;
-    const syy = (wy + 0.5 - cy) * ts + innerHeight / 2;
-    ctx.fillStyle = valid ? '#1e4f8a' : '#5a3030';
-    ctx.fillRect(sxx - ts * 0.45, syy - ts * 0.45, ts * 0.9, ts * 0.9);
-    const pl = 0.5 + 0.5 * Math.sin(t * 2 + seed);
-    ctx.fillStyle = valid ? `rgba(74,163,255,${0.6 + pl * 0.4})` : '#7a4040';
-    ctx.beginPath(); ctx.arc(sxx, syy, ts * 0.26, 0, 7); ctx.fill();
-    // landhelft: machinekast met arm richting het water
-    ctx.fillStyle = valid ? '#5a7a94' : '#7a3030';
-    ctx.fillRect(sx - ts * 0.42, sy - ts * 0.42, ts * 0.84, ts * 0.84);
-    ctx.strokeStyle = valid ? '#2c3e50' : '#3a1414';
-    ctx.lineWidth = Math.max(2, ts * 0.07);
-    ctx.strokeRect(sx - ts * 0.42, sy - ts * 0.42, ts * 0.84, ts * 0.84);
-    ctx.strokeStyle = valid ? '#c8d8e8' : '#d08080';
-    ctx.lineWidth = Math.max(3, ts * 0.12);
+    const [dx, dy] = DIRS[rot];
+    const wx = sx + dx * ts, wy = sy + dy * ts;
+    const pulse = .5 + .5 * Math.sin(t * 2.8 + (b.id || 0));
     ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(sx, sy);
-    ctx.lineTo(sx + d[0] * ts * 0.62, sy + d[1] * ts * 0.62);
-    ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(wx, wy);
+    ctx.strokeStyle = '#24353b'; ctx.lineWidth = ts * .29; ctx.stroke();
+    ctx.strokeStyle = '#8faeaa'; ctx.lineWidth = ts * .17; ctx.stroke();
     ctx.lineCap = 'butt';
+    ctx.fillStyle = '#23353b';
+    ctx.beginPath(); ctx.arc(wx, wy, ts * .30, 0, 7); ctx.fill();
+    ctx.strokeStyle = '#8ea8a4';
+    ctx.lineWidth = ts * .07;
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(147,216,215,' + (.25 + pulse * .32) + ')';
+    ctx.lineWidth = Math.max(1, ts * .035);
+    ctx.beginPath(); ctx.arc(wx, wy, ts * (.34 + pulse * .10), 0, 7); ctx.stroke();
+    WorldArt.staticMachine(ctx, type, sx, sy, ts, ts, valid, 'teal', 1.09);
   } else if (type === 'pipe') {
     // staalblauwe pijp, DUNNER dan een band. Inhoud bepaalt de streep + animatie:
     //   leeg = rustig (geen streep), water = blauw + stroom, stoom = wit + stroom
@@ -515,27 +676,29 @@ function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
     const seed = b.id || 0;
     const st = pipeState[b.id] || { w: false, s: false };
     const hasWater = st.w, hasSteam = st.s;
-    const fd = hasSteam ? st.sd : (hasWater ? st.wd : -1);
+    const fd = st.f ? st.fd : hasSteam ? st.sd : (hasWater ? st.wd : -1);
     const d = (fd != null && fd >= 0) ? DIRS[fd] : DIRS[rot % 4];
-    ctx.fillStyle = valid ? '#5a7a94' : '#5a3030';
-    ctx.fillRect(sx - ts * 0.36, sy - ts * 0.36, ts * 0.72, ts * 0.72);
-    ctx.strokeStyle = valid ? '#2c3e50' : '#301414';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(sx - ts * 0.36, sy - ts * 0.36, ts * 0.72, ts * 0.72);
+    WorldArt.chassis(ctx, sx - ts * .32, sy - ts * .32, ts * .64, ts * .64, 'iron', valid);
+    ctx.strokeStyle = '#202b30';
+    ctx.lineWidth = ts * .37;
+    ctx.beginPath(); ctx.moveTo(sx - d[0] * ts / 2, sy - d[1] * ts / 2); ctx.lineTo(sx + d[0] * ts / 2, sy + d[1] * ts / 2); ctx.stroke();
+    ctx.strokeStyle = valid ? '#94a4a2' : '#96675e';
+    ctx.lineWidth = ts * .29;
+    ctx.stroke();
     const half = ts * 0.13;
     ctx.save();
     ctx.beginPath();
     if (d[0] !== 0) ctx.rect(sx - ts / 2, sy - half, ts, half * 2);
     else            ctx.rect(sx - half, sy - ts / 2, half * 2, ts);
     ctx.clip();
-    ctx.fillStyle = valid ? '#35557a' : '#421818';
+    ctx.fillStyle = valid ? '#435d64' : '#5e3b36';
     ctx.fillRect(sx - ts / 2, sy - ts / 2, ts, ts);
-    if (hasWater || hasSteam) {
+    if (hasWater || hasSteam || st.f) {
       const spacing = ts * 0.5;
       const dirSign = d[0] !== 0 ? d[0] : d[1];
       const scroll = (((t * 20 + seed) * dirSign) % spacing + spacing) % spacing;
       // kleur: stoom = wit (wint bij beide), water = blauw
-      const stripe = hasSteam
+      const stripe = st.f ? Industry.liquids[st.f] : hasSteam
         ? (valid ? 'rgba(255,255,255,0.85)' : 'rgba(224,112,112,0.7)')
         : (valid ? 'rgba(90,170,255,0.9)' : 'rgba(224,112,112,0.7)');
       ctx.strokeStyle = stripe;
@@ -556,45 +719,17 @@ function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
     const bx = (x + 1 - cx) * ts + innerWidth / 2;   // midden van 2x2
     const by = (y + 1 - cy) * ts + innerHeight / 2;
     const w2 = ts * 2;
-    ctx.fillStyle = valid ? '#4a5560' : '#7a3030';
-    ctx.fillRect(bx - w2 / 2, by - w2 / 2, w2, w2);
-    ctx.strokeStyle = valid ? '#222a32' : '#3a1414';
-    ctx.lineWidth = Math.max(2, ts * 0.08);
-    ctx.strokeRect(bx - w2 / 2, by - w2 / 2, w2, w2);
-    // poortjes DYNAMIEK: op elke zijde waar écht een pijp aansluit, gekleurd op
-    // de vloeistof (blauw = water, wit = stoom, grijs = leeg) — zo staan de
-    // poorten altijd gelijk met de buizen
-    for (const [fx, fy] of footprint('boiler', x, y)) {
-      for (let dir = 0; dir < 4; dir++) {
-        const [px, py] = DIRS[dir];
-        const nb = buildingAtTile(fx + px, fy + py);
-        if (!nb || nb.type !== 'pipe') continue;
-        const st = pipeState[nb.id];
-        const color = (st && st.w) ? '#4aa3ff' : (st && st.s) ? '#d8dde5' : '#9aa0a8';
-        // poortje op de EXACTE tegel-rand waar de pijp aansluit
-        const s = ts * 0.16;
-        const ty = (fy + 0.5 - cy) * ts + innerHeight / 2; // midden van tegel fy (y-as)
-        const tx = (fx + 0.5 - cx) * ts + innerWidth / 2;  // midden van tegel fx (x-as)
-        if (px !== 0) {
-          const ex = px > 0 ? (fx + 1 - cx) * ts + innerWidth / 2 : (fx - cx) * ts + innerWidth / 2;
-          ctx.fillStyle = valid ? color : '#421818';
-          ctx.fillRect(px > 0 ? ex : ex - s, ty - ts * 0.25, s, ts * 0.5);
-        } else {
-          const ey = py > 0 ? (fy + 1 - cy) * ts + innerHeight / 2 : (fy - cy) * ts + innerHeight / 2;
-          ctx.fillStyle = valid ? color : '#421818';
-          ctx.fillRect(tx - ts * 0.25, py > 0 ? ey : ey - s, ts * 0.5, s);
-        }
-      }
-    }
-    const busy = !!(b.fuel > 0 && b.water >= 1);
+    WorldArt.staticMachine(ctx, type, bx, by, w2, w2, valid, 'copper', 1.07);
+    drawFluidPorts(b, cx, cy, ts, valid);
+    const busy = !!(hasBurnableFuel(b) && b.water >= 1);
     const glow = busy ? 0.5 + 0.5 * Math.sin(t * 6 + seed) : 0;
-    ctx.fillStyle = busy ? `rgba(255,${Math.floor(120 + glow * 120)},40,0.9)` : '#1c1410';
-    ctx.beginPath(); ctx.arc(bx, by + ts * 0.2, ts * 0.28, 0, 7); ctx.fill();
-    ctx.font = `${ts * 0.6}px Segoe UI, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.fillStyle = valid ? '#fff' : '#e08080';
-    ctx.fillText('♨️', bx, by - ts * 0.2);
-    ctx.textAlign = 'start';
+    if (busy) {
+      const light = ctx.createRadialGradient(bx - ts * .23, by + ts * .18, 0, bx - ts * .23, by + ts * .18, ts * .45);
+      light.addColorStop(0, 'rgba(255,172,78,' + (.18 + .24 * glow) + ')');
+      light.addColorStop(1, '#ff813500');
+      ctx.fillStyle = light;
+      ctx.fillRect(bx - ts * .73, by - ts * .3, ts, ts);
+    }
     if (b.prog > 0 && b.prog < 1000) {
       const bw = ts * 1.6, bh = Math.max(3, ts * 0.14);
       const bby = by - ts * 0.9;
@@ -612,34 +747,18 @@ function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
     const gsx = horiz ? (x + 3 - cx) * ts + innerWidth / 2 : (x + 1 - cx) * ts + innerWidth / 2;
     const gsy = horiz ? (y + 1 - cy) * ts + innerHeight / 2 : (y + 3 - cy) * ts + innerHeight / 2;
     const hasNet = b.net != null;
-    ctx.fillStyle = valid ? (hasNet ? '#3a4a3a' : '#4a5560') : '#7a3030';
-    ctx.fillRect(gsx - gw / 2, gsy - gh / 2, gw, gh);
-    ctx.strokeStyle = valid ? '#20261e' : '#3a1414';
-    ctx.lineWidth = Math.max(2, ts * 0.08);
-    ctx.strokeRect(gsx - gw / 2, gsy - gh / 2, gw, gh);
-    // stoompoortjes DYNAMIEK: op de EXACTE tegel-rand waar een pijp aansluit
-    // (wit = stoom, grijs = leeg) — zo raken de poorten de buizen
-    for (const [fx, fy] of footprint('generator', x, y, rot)) {
-      for (let dir = 0; dir < 4; dir++) {
-        const [px, py] = DIRS[dir];
-        const nb = buildingAtTile(fx + px, fy + py);
-        if (!nb || nb.type !== 'pipe') continue;
-        const st = pipeState[nb.id];
-        const color = (st && st.s) ? '#d8dde5' : '#9aa0a8';
-        const s = ts * 0.16;
-        const ty = (fy + 0.5 - cy) * ts + innerHeight / 2;
-        const tx = (fx + 0.5 - cx) * ts + innerWidth / 2;
-        if (px !== 0) {
-          const ex = px > 0 ? (fx + 1 - cx) * ts + innerWidth / 2 : (fx - cx) * ts + innerWidth / 2;
-          ctx.fillStyle = valid ? color : '#421818';
-          ctx.fillRect(px > 0 ? ex : ex - s, ty - ts * 0.25, s, ts * 0.5);
-        } else {
-          const ey = py > 0 ? (fy + 1 - cy) * ts + innerHeight / 2 : (fy - cy) * ts + innerHeight / 2;
-          ctx.fillStyle = valid ? color : '#421818';
-          ctx.fillRect(tx - ts * 0.25, py > 0 ? ey : ey - s, ts * 0.5, s);
-        }
-      }
+    WorldArt.chassis(ctx, gsx - gw * .48, gsy - gh * .45, gw * .96, gh * .9, 'steel', valid);
+    ctx.save();
+    ctx.translate(gsx, gsy);
+    ctx.rotate(rot * Math.PI / 2);
+    for (const offset of [-1.57, 1.57]) ItemIcons.draw(ctx, 'generator', ts * offset, -ts * .045, ts * 2.18);
+    WorldArt.chassis(ctx, -ts * .66, -ts * .50, ts * 1.32, ts, 'copper', valid);
+    for (const offset of [-.40, -.22, .22, .40]) {
+      ctx.fillStyle = '#243236';
+      ctx.fillRect(ts * (offset - .04), -ts * .27, ts * .08, ts * .54);
     }
+    ctx.restore();
+    drawFluidPorts(b, cx, cy, ts, valid);
     const active = hasNet && (b.steam || 0) > 0;
     if (active) {
       const glow = 0.5 + 0.5 * Math.sin(t * 8 + seed);
@@ -649,97 +768,64 @@ function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
       ctx.beginPath(); ctx.arc(gsx, gsy, Math.min(gw, gh) * 0.4, 0, 7); ctx.fill();
       ctx.restore();
     }
-    ctx.font = `${ts * 0.6}px Segoe UI, sans-serif`;
-    ctx.textAlign = 'center';
     const baseA = ghost ? 0.6 : 1;
     ctx.globalAlpha = active ? baseA : baseA * 0.5;
-    ctx.fillStyle = '#fff';
-    ctx.fillText('⚡', gsx, gsy + ts * 0.2);
+    ItemIcons.draw(ctx, 'power', gsx, gsy, ts * 0.79);
     ctx.globalAlpha = baseA;
-    ctx.textAlign = 'start';
-  } else if (type === 'pole') {
+  } else if (Industry.poles[type]) {
     // stroompaal met dwarsbalk, knopje verlicht als het net stroom levert
     const seed = b.id || 0;
     const on = b.net != null && (netEnergy[b.net] || 0) > 0;
-    ctx.strokeStyle = valid ? '#8a9099' : '#d08080';
-    ctx.lineWidth = Math.max(3, ts * 0.12);
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(sx, sy + ts * 0.45);
-    ctx.lineTo(sx, sy - ts * 0.45);
-    ctx.moveTo(sx - ts * 0.3, sy - ts * 0.32);
-    ctx.lineTo(sx + ts * 0.3, sy - ts * 0.32);
-    ctx.stroke();
-    ctx.lineCap = 'butt';
+    const span = BUILD_DEFS[type].size;
+    ItemIcons.draw(ctx, type, sx + (span - 1) * ts / 2, sy + (span - 1) * ts / 2, ts * span * 1.12);
     ctx.fillStyle = on ? `rgba(255,224,102,${0.7 + 0.3 * Math.sin(t * 5 + seed)})` : '#3a3f47';
     ctx.beginPath(); ctx.arc(sx, sy - ts * 0.32, ts * 0.12, 0, 7); ctx.fill();
     // vaag 5x5 aura-kader
     ctx.strokeStyle = on ? 'rgba(255,224,102,0.15)' : 'rgba(160,170,180,0.12)';
     ctx.lineWidth = Math.max(1, ts * 0.05);
-    ctx.strokeRect(sx - ts * 2.5, sy - ts * 2.5, ts * 5, ts * 5);
-  } else if (type === 'oven') {
-    // bakstenen furnace
-    ctx.fillStyle = valid ? '#7a4a3a' : '#7a3030';
-    ctx.fillRect(sx - ts * 0.42, sy - ts * 0.42, ts * 0.84, ts * 0.84);
-    ctx.strokeStyle = valid ? '#3a221a' : '#3a1414';
-    ctx.lineWidth = Math.max(2, ts * 0.07);
-    ctx.strokeRect(sx - ts * 0.42, sy - ts * 0.42, ts * 0.84, ts * 0.84);
-
-    // vuurmond (open opening)
-    const firing = !!(b.ore && b.fuel > 0);
-    const glow = firing ? 0.5 + 0.35 * Math.sin(t * 6 + b.id) : 0;
-    ctx.fillStyle = firing ? `rgba(255,${Math.floor(120 + glow * 120)},40,${0.65 + glow * 0.3})` : '#1c1410';
-    ctx.beginPath();
-    ctx.arc(sx, sy + ts * 0.12, ts * 0.22, 0, 7);
-    ctx.fill();
+    const cover = Industry.poles[type].coverage;
+    const offset = (span - 1) / 2;
+    ctx.strokeRect(sx + ts * (offset - cover - .5), sy + ts * (offset - cover - .5), ts * (cover * 2 + 1), ts * (cover * 2 + 1));
+  } else if (OVENS.has(type)) {
+    const size = BUILD_DEFS[type].size;
+    const sx = (x + size / 2 - cx) * ts + innerWidth / 2;
+    const sy = (y + size / 2 - cy) * ts + innerHeight / 2;
+    const tile = ts * size;
+    WorldArt.staticMachine(ctx, type, sx, sy, tile, tile, valid, type === 'steel_furnace' ? 'steel' : 'brick', 1.10);
+    const firing = Boolean(b.ore && hasBurnableFuel(b));
+    const flameX = sx + tile * .025, flameY = sy + tile * .105;
     if (firing) {
-      // gloed rond de oven
-      ctx.save();
-      ctx.globalAlpha = 0.25 + glow * 0.3;
-      ctx.fillStyle = '#ffb44a';
-      ctx.beginPath(); ctx.arc(sx, sy, ts * 0.5, 0, 7); ctx.fill();
-      ctx.restore();
+      const glow = .38 + .20 * Math.sin(t * 6 + b.id);
+      const light = ctx.createRadialGradient(flameX, flameY, 0, flameX, flameY, tile * .33);
+      light.addColorStop(0, 'rgba(255,176,77,' + glow + ')');
+      light.addColorStop(1, '#f0803600');
+      ctx.fillStyle = light;
+      ctx.fillRect(flameX - tile * .34, flameY - tile * .34, tile * .68, tile * .68);
+    } else {
+      ctx.fillStyle = '#382321a0';
+      ctx.beginPath(); ctx.ellipse(flameX, flameY, tile * .15, tile * .115, 0, 0, 7); ctx.fill();
     }
-    // schoorsteen/klepel bovenop
-    ctx.fillStyle = valid ? '#5a3830' : '#4a2424';
-    ctx.fillRect(sx - ts * 0.34, sy - ts * 0.5, ts * 0.68, ts * 0.12);
-  } else if (type === 'autocrafter') {
+  } else if (ASSEMBLERS.has(type)) {
     // 2x2 machine: staalblauwe kast, draaiend tandwiel + voortgangsbalk
     // (sx/sy hier = midden van de 2x2, overschaduwt de 1x1-versies)
-    const sx = (x + 1 - cx) * ts + innerWidth / 2;
-    const sy = (y + 1 - cy) * ts + innerHeight / 2;
-    const w = ts * 2;
+    const size = BUILD_DEFS[type].size;
+    const sx = (x + size / 2 - cx) * ts + innerWidth / 2;
+    const sy = (y + size / 2 - cy) * ts + innerHeight / 2;
+    const w = ts * size;
     ctx.globalAlpha = ghost ? 0.55 : 1;
     const hasRecipe = !!(b.ac && b.ac.recipe);
     const busy = !!(b.ac && b.ac.prog > 0);
-    ctx.fillStyle = valid ? (busy ? '#2e5a6e' : '#24425c') : '#7a3030';
-    ctx.fillRect(sx - w / 2, sy - w / 2, w, w);
-    ctx.strokeStyle = valid ? '#122334' : '#3a1414';
-    ctx.lineWidth = Math.max(2, ts * 0.08);
-    ctx.strokeRect(sx - w / 2, sy - w / 2, w, w);
-    // tandwiel: draait alleen wanneer de machine bezig is
-    const spin = busy ? t * 4 + b.id : 0;
+    WorldArt.staticMachine(ctx, type, sx, sy, w, w, valid, 'teal', 1.07);
+    const gearY = sy + ts * .02;
     ctx.save();
-    ctx.translate(sx, sy - ts * 0.1);
-    ctx.rotate(spin);
-    ctx.fillStyle = valid ? '#9fb8cc' : '#d08080';
-    const teeth = 6;
-    for (let i = 0; i < teeth; i++) {
-      ctx.rotate(Math.PI / teeth);
-      ctx.fillRect(-ts * 0.08, -ts * 0.42, ts * 0.16, ts * 0.16);
-    }
-    ctx.beginPath(); ctx.arc(0, 0, ts * 0.3, 0, 7); ctx.fill();
-    ctx.fillStyle = valid ? '#24425c' : '#7a3030';
-    ctx.beginPath(); ctx.arc(0, 0, ts * 0.12, 0, 7); ctx.fill();
+    ctx.translate(sx - ts * .035, gearY);
+    ctx.fillStyle = '#293936';
+    ctx.beginPath(); ctx.arc(0, 0, ts * .37, 0, 7); ctx.fill();
+    ctx.rotate(busy ? t * 4 + b.id : 0);
+    ItemIcons.draw(ctx, 'gear', 0, 0, ts * .91);
     ctx.restore();
     // geselecteerd recept (klein item-icoon onder het tandwiel)
-    if (hasRecipe) {
-      ctx.font = `${ts * 0.5}px Segoe UI, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#fff';
-      ctx.fillText(itemIcon(b.ac.recipe), sx, sy + ts * 0.62);
-      ctx.textAlign = 'start';
-    }
+    if (hasRecipe) ItemIcons.draw(ctx, b.ac.recipe, sx, sy + ts * 0.53, ts * 0.64);
     // voortgangsbalk
     if (b.ac) {
       const bw = w * 0.8;
@@ -747,7 +833,7 @@ function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
       const by = sy + w / 2 - bh - ts * 0.1;
       ctx.fillStyle = 'rgba(0,0,0,.45)';
       ctx.fillRect(sx - bw / 2, by, bw, bh);
-      const frac = Math.min(1, Math.max(0, b.ac.prog / AC_CRAFT_TIME));
+      const frac = Math.min(1, Math.max(0, (b.ac.prog || 0) / craftDuration(b.ac.recipe)));
       if (frac > 0) {
         ctx.fillStyle = '#7fd1b0';
         ctx.fillRect(sx - bw / 2, by, bw * frac, bh);
@@ -756,30 +842,61 @@ function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
     ctx.globalAlpha = 1;
     if (!ghost) drawPowerWarning(b, cx, cy, ts, t); // autocrafter = stroomverbruiker
     return;
+  } else if (Industry.buildings[type]) {
+    drawIndustry(b, cx, cy, ts, t, valid);
   }
   if (POWER_CONSUMERS.has(type) && !ghost) drawPowerWarning(b, cx, cy, ts, t); // 1x1 (inserter)
   ctx.globalAlpha = 1;
 }
 
-function drawBelts(cx, cy, ts) {
+function receiveBeltItems(items) {
+  const next = new Map();
+  beltCargoInputs = new Map();
+  for (const item of items) {
+    const previous = beltItems.get(item.id);
+    next.set(item.id, {
+      ...item, tx: item.x, ty: item.y,
+      x: previous?.x ?? item.x, y: previous?.y ?? item.y,
+    });
+    if (item.from != null) {
+      const key = bpKey(item.bx, item.by);
+      if (!beltCargoInputs.has(key)) beltCargoInputs.set(key, new Set());
+      beltCargoInputs.get(key).add(item.from);
+    }
+  }
+  beltItems = next;
+}
+
+function drawBelts(cx, cy, ts, dt) {
   for (const it of beltItems.values()) {
     if (it.res === 'water' || it.res === 'steam') continue; // die zie je in de pijp-animatie
-    const r = RES[it.res];
-    if (!r) continue;
+    if (!ITEMS[it.res]) continue;
+    const smooth = Math.min(1, dt * 30);
+    it.x += (it.tx - it.x) * smooth;
+    it.y += (it.ty - it.y) * smooth;
     const sx = (it.x - cx) * ts + innerWidth / 2;
     const sy = (it.y - cy) * ts + innerHeight / 2;
-    const rad = Math.max(4, ts * 0.2);
-    ctx.fillStyle = r.color;
-    ctx.strokeStyle = 'rgba(0,0,0,.6)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.arc(sx, sy, rad, 0, 7); ctx.fill(); ctx.stroke();
+    const size = Math.max(12, ts * .53);
+    if (sx < -size || sy < -size || sx > innerWidth + size || sy > innerHeight + size) continue;
+    ItemIcons.draw(ctx, it.res, sx, sy, size);
+    if (it.n > 1 && ts >= 26) {
+      ctx.save();
+      ctx.font = `700 ${Math.max(8, ts * .23)}px Segoe UI, sans-serif`;
+      ctx.textAlign = 'right';
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = '#172328';
+      ctx.fillStyle = '#f9ecc9';
+      ctx.strokeText(it.n, sx + size / 2, sy + size / 2);
+      ctx.fillText(it.n, sx + size / 2, sy + size / 2);
+      ctx.restore();
+    }
   }
 }
 
 // ---------------- machines: netwerk-updates
 function applyBuilding(m) {
   const b = m;
-  if (b.type === 'autocrafter') b.ac = { prog: b.progress || 0, recipe: b.recipe, inputs: b.inputs, out: b.out };
+  if (ASSEMBLERS.has(b.type)) b.ac = { prog: b.progress || 0, recipe: b.recipe, inputs: b.inputs, out: b.out };
   if (b.type === 'pipe') { b.water = 0; b.steam = 0; } // vloeistofniveau komt via de belts-sync
   buildingsById.set(b.id, b);
   for (const [fx, fy] of footprint(b.type, b.x, b.y, b.rot)) buildingMap.set(bpKey(fx, fy), b);
@@ -796,16 +913,24 @@ function removeBuilding(id) {
 function updateBuilding(m) {
   const b = buildingsById.get(m.id);
   if (!b) return;
+  if (m.car) {
+    buildingMap.delete(bpKey(b.x, b.y));
+    b.car = m.car;
+    b.x = m.car.x; b.y = m.car.y;
+    buildingMap.set(bpKey(b.x, b.y), b);
+  }
+  if (m.industry) b.industry = m.industry;
   if (m.storage) b.storage = m.storage;
-  if (m.store != null) b.store = m.store;
+  if (m.science) b.science = m.science;
+  if ('store' in m) b.store = m.store;
   // buf kan null zijn (item geplaatst) — update altijd wanneer het veld present is
   if ('buf' in m) {
     if (m.buf) b._lastRes = m.buf.res; // onthoud laatste res voor animatie
     b.buf = m.buf;
   }
-  if (m.oven) { b.fuel = m.oven.fuel; b.ore = m.oven.ore; b.out = m.oven.out; }
+  if (m.oven) { b.fuel = m.oven.fuel; b.fuelId = m.oven.fuelId; b.ore = m.oven.ore; b.out = m.oven.out; }
   if (m.ac) b.ac = m.ac;
-  if (m.boiler) { b.fuel = m.boiler.fuel; b.water = m.boiler.water; b.out = m.boiler.out; b.prog = m.boiler.prog; }
+  if (m.boiler) { b.fuel = m.boiler.fuel; b.fuelId = m.boiler.fuelId; b.water = m.boiler.water; b.out = m.boiler.out; b.prog = m.boiler.prog; }
   if (m.gen) { b.steam = m.gen.steam; b.net = m.gen.net; }
   if (m.pole) b.net = m.pole.net;
   if (POWER_CONSUMERS.has(b.type) && 'net' in m) b.net = m.net; // stroomnet van verbruikermachines
@@ -813,17 +938,17 @@ function updateBuilding(m) {
 }
 
 // ---------------- keybindings (bewerkbaar via het controls-menu)
-const BUILD_ORDER = ['miner', 'chest', 'inserter', 'belt', 'oven', 'autocrafter', 'pump', 'pipe', 'boiler', 'generator', 'pole'];
+const BUILD_ORDER = Object.keys(BUILD_DEFS);
 const DEFAULT_BINDS = {
   up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD',
-  rotate: 'KeyR', inv: 'KeyI', craft: 'KeyC', chat: 'KeyY',
-  hot: ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0', 'KeyQ'],
+  rotate: 'KeyR', inv: 'KeyI', craft: 'KeyC', chat: 'KeyY', research: 'KeyT', beltEnd: 'KeyF', vehicle: 'KeyE',
+  hot: ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0', 'KeyQ', 'KeyL', 'KeyZ', 'KeyX', 'KeyB', 'KeyV', 'KeyG'],
 };
 function loadBinds() {
   try {
     const raw = JSON.parse(localStorage.getItem('fabriek_binds') || 'null');
-    if (!raw || !Array.isArray(raw.hot) || raw.hot.length !== 11) return { ...DEFAULT_BINDS, hot: [...DEFAULT_BINDS.hot] };
-    return { ...DEFAULT_BINDS, ...raw, hot: raw.hot.slice(0, 11) };
+    if (!raw || !Array.isArray(raw.hot)) return { ...DEFAULT_BINDS, hot: [...DEFAULT_BINDS.hot] };
+    return { ...DEFAULT_BINDS, ...raw, hot: BUILD_ORDER.map((_, index) => raw.hot[index] || DEFAULT_BINDS.hot[index]) };
   } catch { return { ...DEFAULT_BINDS, hot: [...DEFAULT_BINDS.hot] }; }
 }
 let BINDS = loadBinds();
@@ -840,6 +965,7 @@ function bindTargets() { // [target, label]
     ['up', 'Bewegen omhoog'], ['down', 'Bewegen omlaag'],
     ['left', 'Bewegen links'], ['right', 'Bewegen rechts'],
     ['rotate', 'Draaien'], ['inv', 'Inventaris'], ['craft', 'Craften'], ['chat', 'Chat openen'],
+    ['research', 'Onderzoek'], ['beltEnd', 'Ondergrondse band · in-/uitgang'], ['vehicle', 'Instappen / uitstappen'],
     ...BUILD_ORDER.map((t, i) => ['hot:' + i, BUILD_DEFS[t].name + ' (hotbar)']),
   ];
 }
@@ -858,14 +984,21 @@ addEventListener('keydown', (e) => {
   keys[e.code] = true;
   if (e.code === BINDS.inv) { showInvCraft('inv'); return; }
   if (e.code === BINDS.craft) { showInvCraft('craft'); return; }
+  if (e.code === BINDS.research) { if (!e.repeat) toggleResearch(); return; }
+  if (e.code === BINDS.vehicle && joined) { if (!e.repeat) send({ t: 'vehicle' }); return; }
+  if (e.code === BINDS.beltEnd && Industry.beltKind(placing?.type) === 'underground') {
+    if (!e.repeat) { placing.exit = !placing.exit; updateHotbar(); }
+    return;
+  }
   // hotbar: gecoördineerde toetsen kiezen machine-type
   const hi = BINDS.hot.indexOf(e.code);
-  if (hi >= 0) { selectPlacing(BUILD_ORDER[hi]); }
+  if (cheatEnabled && hi >= 0) selectPlacing(BUILD_ORDER[hi], true);
   if (e.code === BINDS.rotate && placing) {
     placing.rot = (placing.rot + 1) % 4; updateHotbar();
   }
   if (e.code === 'Escape') {
     if (placing) { placing = null; updateHotbar(); }
+    else if (!researchPanel.hidden) researchPanel.hidden = true;
     else if (openPanel) closePanel();
     else if (bindPanel && !bindPanel.hidden) { bindPanel.hidden = true; rebindKey = null; renderBindList(); }
     else if (invCraftEl && !invCraftEl.hidden) invCraftEl.hidden = true;
@@ -874,6 +1007,11 @@ addEventListener('keydown', (e) => {
   if (e.code === BINDS.chat) { chatInput.focus(); e.preventDefault(); }
 });
 addEventListener('keyup', (e) => { keys[e.code] = false; });
+addEventListener('blur', () => {
+  for (const code of Object.keys(keys)) keys[code] = false;
+  dragging = false;
+  if (joined) sendInput();
+});
 
 canvas.addEventListener('mousemove', (e) => {
   mouse.x = e.clientX; mouse.y = e.clientY;
@@ -894,13 +1032,12 @@ canvas.addEventListener('mousedown', (e) => {
 
   // plaatsen-modus actief?
   if (placing) {
-    const x = placing.type === 'miner' ? tx : tx;
-    send({ t: 'place', type: placing.type, x, y: ty, rot: placing.rot });
+    send({ t: 'place', type: placing.type, x: tx, y: ty, rot: placing.rot, free: placing.free, exit: placing.exit });
     return;
   }
 
   const b = buildingAtTile(tx, ty);
-  const isMachine = b && (b.type === 'chest' || b.type === 'miner' || b.type === 'oven' || b.type === 'autocrafter' || b.type === 'boiler' || b.type === 'generator' || b.type === 'pole' || b.type === 'pump');
+  const isMachine = b && (b.type === 'chest' || b.type === 'miner' || OVENS.has(b.type) || b.type === 'lab' || ASSEMBLERS.has(b.type) || b.type === 'boiler' || b.type === 'generator' || Industry.poles[b.type] || b.type === 'pump' || b.industry || b.type === 'car');
 
   // paneel open + klik buiten op een machine = sluiten
   if (openPanel && !isMachine) { closePanel(); return; }
@@ -917,8 +1054,9 @@ canvas.addEventListener('mousedown', (e) => {
   if (closest) { send({ t: 'pickup', id: closest.id }); return; }
 
   // minen
-  const code = world ? world.tiles[ty * world.w + tx] : 0;
-  if (code > T_WATER) {
+  if (!world || tx < 0 || ty < 0 || tx >= world.w || ty >= world.h) return;
+  const code = world.tiles[ty * world.w + tx];
+  if (code > T_WATER && code !== T_OIL && !self?.car) {
     if (mineTarget && mineTarget.x === tx && mineTarget.y === ty) {
       stopMine();
     } else {
@@ -956,31 +1094,77 @@ function sendInput() {
 // ---------------- chat
 const chatInput = document.getElementById('chatInput');
 const chatMsgs = document.getElementById('chatMsgs');
-function addChat(from, text, sys) {
+const aiMsgs = document.getElementById('aiMsgs');
+const chatEl = document.getElementById('chat');
+let aiMode = false;
+let aiPending = null;
+
+function addChat(from, text, sys, transcript = chatMsgs) {
   const div = document.createElement('div');
   if (sys) {
     div.className = 'sys';
     div.textContent = text;
   } else {
-    div.innerHTML = '';
     const f = document.createElement('span');
-    f.className = 'from'; f.textContent = from + ': ';
+    f.className = 'from';
+    f.textContent = from + ': ';
     div.appendChild(f);
     div.appendChild(document.createTextNode(text));
   }
-  chatMsgs.appendChild(div);
-  while (chatMsgs.children.length > 60) chatMsgs.firstChild.remove();
-  chatMsgs.scrollTop = chatMsgs.scrollHeight;
+  transcript.appendChild(div);
+  while (transcript.children.length > 60) transcript.firstChild.remove();
+  transcript.scrollTop = transcript.scrollHeight;
+  return div;
 }
+
+function setAiMode(enabled) {
+  aiMode = enabled;
+  chatEl.classList.toggle('ai-mode', enabled);
+  chatMsgs.hidden = enabled;
+  aiMsgs.hidden = !enabled;
+  chatInput.maxLength = enabled ? 400 : 120;
+  chatInput.placeholder = enabled ? 'Vraag iets over Fabriek.io…' : 'Typ een bericht of /ai…';
+  chatInput.setAttribute('aria-label', enabled ? 'Vraag aan de spelhulp' : 'Spelchat');
+  const transcript = enabled ? aiMsgs : chatMsgs;
+  transcript.scrollTop = transcript.scrollHeight;
+}
+
+function receiveHelpReply(message) {
+  aiPending?.remove();
+  aiPending = null;
+  addChat('Spelhulp', message.text, message.error, aiMsgs);
+}
+
 function sendChat() {
   const text = chatInput.value.trim();
   if (!text) { chatInput.blur(); return; }
+  const command = /^\/ai(?:\s+([\s\S]+))?$/i.exec(text);
+  if (command && !command[1]) {
+    chatInput.value = '';
+    setAiMode(!aiMode);
+    return;
+  }
+  if (command || aiMode) {
+    if (command) setAiMode(true);
+    if (aiPending) return;
+    if (!joined || ws?.readyState !== 1) {
+      addChat(null, 'Je bent niet verbonden met de gameserver.', true, aiMsgs);
+      return;
+    }
+    const question = command ? command[1] : text;
+    chatInput.value = '';
+    addChat('Jij', question, false, aiMsgs);
+    aiPending = addChat(null, 'Spelhulp denkt na…', true, aiMsgs);
+    send({ t: 'ai', text: question });
+    return;
+  }
   send({ t: 'chat', text });
-  addChat('Jij', text);
   chatInput.value = '';
+  if (/^\/\s*cheat$/i.test(text)) chatInput.blur();
+  else addChat('Jij', text);
 }
-// chat doorzichtig bij rust; helder + actief wanneer het inputveld focus heeft
-const chatEl = document.getElementById('chat');
+
+// De gewone chat wordt helder wanneer het inputveld focus heeft.
 chatInput.addEventListener('focus', () => chatEl.classList.add('active'));
 chatInput.addEventListener('blur', () => chatEl.classList.remove('active'));
 
@@ -991,6 +1175,7 @@ const onlineEl = document.getElementById('online');
 const fpsEl = document.getElementById('fps');
 const statusEl = document.getElementById('status');
 const miningTextEl = document.getElementById('miningText');
+const miningIconEl = document.getElementById('miningIcon');
 
 const SLOT_COUNT = 16;
 const slotEls = [];
@@ -998,10 +1183,12 @@ const slotItemEls = [];
 const slotCountEls = [];
 let cursorItemEl = null;
 
-function buildInventory() {
-  invEl.innerHTML = '';
-  slotEls.length = slotItemEls.length = slotCountEls.length = 0;
-  for (let i = 0; i < SLOT_COUNT; i++) {
+function resizeInventory(count) {
+  while (slotEls.length > count) {
+    slotEls.pop().remove();
+    slotItemEls.pop(); slotCountEls.pop();
+  }
+  for (let i = slotEls.length; i < count; i++) {
     const slot = document.createElement('div');
     slot.className = 'slot';
     slot.innerHTML = '<div class="slot-item"></div><span class="slot-count"></span>';
@@ -1013,12 +1200,22 @@ function buildInventory() {
         dragging = true;
       }
     });
-    slot.addEventListener('contextmenu', (e) => e.preventDefault());
+    slot.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      const item = self?.inv?.slots[i];
+      if (!item || !BUILD_DEFS[item.id]) return;
+      invCraftEl.hidden = true;
+      selectPlacing(item.id);
+    });
     invEl.appendChild(slot);
     slotEls.push(slot);
     slotItemEls.push(slot.querySelector('.slot-item'));
     slotCountEls.push(slot.querySelector('.slot-count'));
   }
+}
+
+function buildInventory() {
+  resizeInventory(SLOT_COUNT);
   // zwevende stapel die de muis volgt
   cursorItemEl = document.createElement('div');
   cursorItemEl.className = 'cursor-item';
@@ -1059,19 +1256,18 @@ function buildInventory() {
 }
 function renderInventory() {
   const inv = self ? self.inv : null;
-  for (let i = 0; i < SLOT_COUNT; i++) {
-    const s = inv ? inv.slots[i] : null;
+  for (let i = 0; i < slotEls.length; i++) {
+    const s = inv?.slots[i];
     const itemEl = slotItemEls[i];
     const countEl = slotCountEls[i];
     if (s && ITEMS[s.id]) {
-      itemEl.textContent = itemIcon(s.id);
+      ItemIcons.show(itemEl, s.id);
       itemEl.style.display = 'flex';
-      itemEl.style.background = RES[s.id] ? RES[s.id].color + '22' : 'transparent';
-      slotEls[i].title = `${itemName(s.id)} × ${s.n}`;
+      slotEls[i].title = `${itemName(s.id)} × ${s.n}${BUILD_DEFS[s.id] ? ' · rechterklik om te bouwen' : ''}`;
       countEl.textContent = s.n;
       countEl.style.display = 'block';
     } else {
-      itemEl.textContent = '';
+      ItemIcons.show(itemEl);
       itemEl.style.display = 'none';
       countEl.style.display = 'none';
       slotEls[i].title = '';
@@ -1083,9 +1279,8 @@ function renderInventory() {
   if (c && ITEMS[c.id]) {
     cursorItemEl.hidden = false;
     cursorItemEl.title = `${itemName(c.id)}${c.n > 1 ? ' (' + c.n + ')' : ''}`;
-    curItem.textContent = itemIcon(c.id);
+    ItemIcons.show(curItem, c.id);
     curItem.style.display = 'flex';
-    curItem.style.background = RES[c.id] ? RES[c.id].color + '22' : 'transparent';
     curCount.textContent = c.n;
     curCount.style.display = 'block';
   } else {
@@ -1096,14 +1291,100 @@ function renderInventory() {
 }
 
 // ---------------- render
+const TREE_PALETTES = [
+  ['#23472c', '#30603a', '#447846', '#6b9652'],
+  ['#204338', '#2a5a46', '#3b7454', '#60935f'],
+  ['#35492b', '#49663a', '#63814a', '#8ba35d'],
+];
+
+function drawTree(ctx, sx, sy, ts, seed, remaining) {
+  const size = ts * (0.83 + hash01(seed * 19 + 3) * 0.30);
+  const x = sx + (hash01(seed * 31 + 2) - 0.5) * ts * 0.26;
+  const y = sy + (hash01(seed * 43 + 7) - 0.5) * ts * 0.19;
+  const palette = TREE_PALETTES[Math.floor(hash01(seed * 67 + 11) * TREE_PALETTES.length)];
+  const side = hash01(seed * 83 + 13) < 0.5 ? -1 : 1;
+  const crownY = y - size * 0.14;
+
+  ctx.fillStyle = 'rgba(20,35,22,.30)';
+  ctx.beginPath();
+  ctx.ellipse(x + size * 0.14, y + size * 0.26, size * 0.45, size * 0.25, 0.30, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#533922';
+  ctx.fillRect(x - size * 0.06, y + size * 0.04, size * 0.12, size * 0.32);
+  ctx.fillStyle = '#9b7145';
+  ctx.fillRect(x - size * 0.06, y + size * 0.04, size * 0.04, size * 0.30);
+
+  const lobe = (dx, dy, rx, ry) => {
+    const px = x + dx * size * side, py = crownY + dy * size;
+    ctx.moveTo(px + rx * size, py);
+    ctx.ellipse(px, py, rx * size, ry * size, 0, 0, Math.PI * 2);
+  };
+
+  ctx.fillStyle = palette[0];
+  ctx.beginPath();
+  lobe(0, 0.06, 0.41, 0.35);
+  lobe(-0.25, -0.02, 0.24, 0.24);
+  lobe(0.25, 0.02, 0.25, 0.26);
+  lobe(0.05, -0.21, 0.25, 0.22);
+  ctx.fill();
+
+  ctx.fillStyle = palette[1];
+  ctx.beginPath();
+  lobe(-0.13, -0.03, 0.28, 0.24);
+  lobe(0.13, -0.10, 0.29, 0.26);
+  lobe(-0.01, -0.21, 0.22, 0.18);
+  ctx.fill();
+
+  ctx.fillStyle = palette[2];
+  ctx.beginPath();
+  lobe(-0.14, -0.16, 0.20, 0.15);
+  lobe(0.08, -0.25, 0.17, 0.13);
+  ctx.fill();
+  if (ts >= 19) {
+    ctx.fillStyle = palette[3];
+    ctx.beginPath();
+    lobe(-0.19, -0.20, 0.088, 0.045);
+    lobe(0.06, -0.29, 0.068, 0.042);
+    ctx.fill();
+  }
+
+  if (remaining < 1) {
+    ctx.fillStyle = '#d6a86a';
+    ctx.fillRect(x - size * 0.06, y + size * 0.27, size * 0.11 * (1 - remaining), size * 0.05);
+  }
+}
+
+function updatePersonPosition(person, dt) {
+  const follow = Math.min(1, dt * 12);
+  const dx = (person.tx - person.x) * follow;
+  const dy = (person.ty - person.y) * follow;
+  person.x += dx;
+  person.y += dy;
+  const distance = Math.hypot(dx, dy);
+  if (!person.car && distance > dt * .3) {
+    person.facing = EngineerArt.face(dx, dy, person.facing);
+    person.step = (person.step + distance * 10) % (Math.PI * 2);
+    person.stride = Math.sin(person.step);
+  } else {
+    person.step = 0;
+    person.stride = 0;
+  }
+}
+
 function draw() {
   requestAnimationFrame(draw);
 
   const now = performance.now();
-  const dt = Math.min(0.1, (now - lastT) / 1000);
+  const elapsed = (now - lastT) / 1000;
+  const dt = Math.min(0.1, elapsed);
   lastT = now;
-  fpsAcc += dt; fpsN++;
-  if (fpsAcc >= 0.5) { fps = Math.round(fpsN / fpsAcc); fpsAcc = 0; fpsN = 0; }
+  fpsAcc += elapsed; fpsN++;
+  if (fpsAcc >= 0.5) {
+    fps = Math.round(fpsN / fpsAcc);
+    fpsEl.textContent = fps;
+    fpsAcc = 0; fpsN = 0;
+  }
 
   // input + spiegel van mijn mining-status
   if (joined) sendInput();
@@ -1111,8 +1392,7 @@ function draw() {
 
   // eigen beweging lokal voorspellen + smooth volgen
   if (self) {
-    self.x += (self.tx - self.x) * Math.min(1, dt * 12);
-    self.y += (self.ty - self.y) * Math.min(1, dt * 12);
+    updatePersonPosition(self, dt);
     // zoom-afhankelijke verankering: zoomb volgt de speler, zoomb volgt het wereldmidden;
     // vloeiende overgang zodat uitzoomen de hele layout toont en inzoomen soepel op de speler komt
     const z = camera.zoom;
@@ -1122,15 +1402,13 @@ function draw() {
     camera.x += (ax - camera.x) * Math.min(1, dt * 5);
     camera.y += (ay - camera.y) * Math.min(1, dt * 5);
   }
-  for (const p of players.values()) {
-    p.x += (p.tx - p.x) * Math.min(1, dt * 12);
-    p.y += (p.ty - p.y) * Math.min(1, dt * 12);
-  }
+  for (const p of players.values()) updatePersonPosition(p, dt);
 
   // smooth zoom: ease naar het doelzoomniveau
   camera.zoom += (camera.tzoom - camera.zoom) * Math.min(1, dt * 14);
   if (Math.abs(camera.tzoom - camera.zoom) < 0.001) camera.zoom = camera.tzoom;
-  zoomEl.textContent = camera.zoom.toFixed(2) + 'x';
+  const zoomLabel = camera.zoom.toFixed(2) + 'x';
+  if (zoomEl.textContent !== zoomLabel) zoomEl.textContent = zoomLabel;
 
   const ts = TILE * camera.zoom;
   const { x: cx, y: cy } = camera;
@@ -1148,47 +1426,23 @@ function draw() {
   const y1 = Math.min(world.h, Math.ceil(cy + innerHeight / 2 / ts) + 1);
 
   const t = now / 1000;
-  for (let y = y0; y < y1; y++) {
-    for (let x = x0; x < x1; x++) {
-      const idx = y * world.w + x;
-      const code = world.tiles[idx];
-      const sx = (x + 0.5 - cx) * ts + innerWidth / 2;
-      const sy = (y + 0.5 - cy) * ts + innerHeight / 2;
-      const h = hash01(x * 374761393 + y * 668265263);
-
-      if (code === T_WATER) {
-        const w = Math.sin(t * 1.4 + x * 0.7 + y * 1.3) * 0.5 + 0.5;
-        const g = 118 + w * 18;
-        ctx.fillStyle = `rgb(38, 86, ${g | 0})`;
-      } else if (code === 0) {
-        const l = h < 0.5 ? 0 : 1;
-        ctx.fillStyle = l ? '#416f39' : '#3c6a34';
-      } else {
-        const r = RES[resIdOfTile(code)];
-        const frac = world.amount[idx];
-        ctx.fillStyle = frac > 0 ? r.color : '#454a45';
+  const ox = innerWidth / 2 - cx * ts;
+  const oy = innerHeight / 2 - cy * ts;
+  if (ts <= TILE * 1.25) {
+    WorldArt.cachedTerrain(ctx, world, x0, y0, x1, y1, ox, oy, ts, t, drawTree);
+  } else {
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        WorldArt.terrain(ctx, world, x, y, ox + x * ts, oy + y * ts, ts, t);
       }
-      ctx.fillRect(sx - ts / 2, sy - ts / 2, ts + 0.5, ts + 0.5);
+    }
 
-      // erts-details: vlekjes + leeglopende graslaag (heel veld loopt samen leeg)
-      if (code > T_WATER) {
-        const frac = world.amount[idx];
-        if (frac > 0) {
-          const r = RES[resIdOfTile(code)];
-          const k = Math.floor(ts * 0.32);
-          const n = frac > 0.5 ? 3 : 2;
-          for (let i = 0; i < n; i++) {
-            const hx = hash01(idx * 911 + i * 57) - 0.5;
-            const hy = hash01(idx * 777 + i * 91) - 0.5;
-            ctx.fillStyle = i === 2 ? r.light : r.dark;
-            ctx.beginPath();
-            ctx.arc(sx + hx * ts * 0.6, sy + hy * ts * 0.6, Math.max(1.2, k * 0.32), 0, 7);
-            ctx.fill();
-          }
-        }
-        if (frac < 1) {
-          ctx.fillStyle = `rgba(60, 106, 52, ${((1 - frac) * 0.55).toFixed(3)})`;
-          ctx.fillRect(sx - ts / 2, sy - ts / 2, ts, ts);
+    // Teken de kruinen na de ondergrond zodat ze over tegelranden heen vallen.
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const idx = y * world.w + x;
+        if (world.tiles[idx] === T_TREE) {
+          drawTree(ctx, ox + (x + .5) * ts, oy + (y + .5) * ts, ts, idx, world.amount[idx]);
         }
       }
     }
@@ -1213,21 +1467,19 @@ function draw() {
   }
 
   // machines (bovenop de tegels)
-  const seen = new Set();
-  for (const b of buildingMap.values()) {
-    if (seen.has(b.id)) continue;
-    seen.add(b.id);
+  for (const b of buildingsById.values()) {
+    if (b.x + 7 < x0 || b.x > x1 + 3 || b.y + 7 < y0 || b.y > y1 + 3) continue;
     drawBuilding(b, cx, cy, ts, false, true, t);
   }
   // items op loopbanden
-  drawBelts(cx, cy, ts);
+  drawBelts(cx, cy, ts, dt);
 
   // ghost-preview tijdens plaatsen
   if (placing) {
     const gx = mouse.tileX, gy = mouse.tileY;
     if (gx >= 0 && gy >= 0 && gx < world.w && gy < world.h) {
       const ok = placeValid(placing.type, gx, gy, placing.rot);
-      drawBuilding({ type: placing.type, x: gx, y: gy, rot: placing.rot }, cx, cy, ts, true, ok);
+      drawBuilding({ type: placing.type, x: gx, y: gy, rot: placing.rot, exit: placing.exit }, cx, cy, ts, true, ok);
       // rood/groen kader over de footprint
       for (const [fx, fy] of footprint(placing.type, gx, gy, placing.rot)) {
         const sx = (fx + 0.5 - cx) * ts + innerWidth / 2;
@@ -1241,44 +1493,30 @@ function draw() {
 
   // gedropte items op de grond
   for (const it of dropped.values()) {
-    const r = RES[it.res];
-    if (!r) continue;
+    if (!ITEMS[it.res]) continue;
     const sx = (it.x - cx) * ts + innerWidth / 2;
     const sy = (it.y - cy) * ts + innerHeight / 2;
-    const rad = Math.max(6, ts * 0.22);
-    ctx.fillStyle = r.color;
-    ctx.strokeStyle = 'rgba(0,0,0,.55)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.arc(sx, sy, rad, 0, 7); ctx.fill(); ctx.stroke();
+    const extent = Math.max(16, ts * 0.69);
+    const padding = extent + 12;
+    if (sx < -padding || sy < -padding || sx > innerWidth + padding || sy > innerHeight + padding) continue;
+    ItemIcons.draw(ctx, it.res, sx, sy, extent);
     ctx.fillStyle = 'rgba(255,255,255,.9)';
     ctx.textAlign = 'center';
     ctx.font = `700 ${Math.max(9, ts * 0.26)}px Segoe UI, sans-serif`;
-    ctx.fillText(it.n, sx, sy + rad + Math.max(9, ts * 0.26));
+    ctx.fillText(it.n, sx, sy + extent / 2 + Math.max(7, ts * 0.21));
   }
 
-  // andere spelers
-  ctx.textAlign = 'center';
-  ctx.font = `${Math.max(11, ts * 0.34)}px Segoe UI, sans-serif`;
-  for (const p of players.values()) {
-    const sx = (p.x + 0.5 - cx) * ts + innerWidth / 2;
-    const sy = (p.y + 0.5 - cy) * ts + innerHeight / 2;
-    drawPerson(sx, sy, ts, p.color, p.name, p.mining, p.mt, cx, cy, ts, p.craft);
-  }
-  // ik (bovenop)
-  if (self) {
-    const sx = (self.x + 0.5 - cx) * ts + innerWidth / 2;
-    const sy = (self.y + 0.5 - cy) * ts + innerHeight / 2;
-    drawPerson(sx, sy, ts, '#57c99b', 'Jij', self.mine, self.mt, cx, cy, ts, self.craft);
-  }
+  // De eigen speler wordt als laatste getekend als personages elkaar overlappen.
+  for (const p of players.values()) drawPerson(p, p.name, p.mining, ox, oy, ts, t);
+  if (self) drawPerson(self, 'Jij', self.mine, ox, oy, ts, t);
 
   // mouse-tegel bijwerken
   const mw = screenToWorld(mouse.x, mouse.y);
   mouse.tileX = Math.floor(mw.x); mouse.tileY = Math.floor(mw.y);
 
   // HUD
-  renderInventory();
-  onlineEl.textContent = (players.size + 1) + '';
-  fpsEl.textContent = fps;
+  const onlineLabel = String(players.size + 1);
+  if (onlineEl.textContent !== onlineLabel) onlineEl.textContent = onlineLabel;
   const mt = self.mt;
   if (self.mine && mt) {
     statusEl.hidden = false;
@@ -1286,42 +1524,55 @@ function draw() {
     const rName = RES[resIdOfTile(r)]?.name || '?';
     const pid = tilePatch ? tilePatch[mt.y * world.w + mt.x] : -1;
     const u = (pid >= 0 && patchUnits) ? patchUnits[pid] : null;
-    const amt = u ? u.left : Math.ceil((world.amount[mt.y * world.w + mt.x] || 0));
-    miningTextEl.textContent = `⛏️ Mijnen: ${rName} (veld: ${amt} resterend)`;
+    const fraction = world.amount[mt.y * world.w + mt.x] || 0;
+    const amt = u ? u.left : Math.round(fraction * (world.patches[pid]?.max ?? 1));
+    ItemIcons.show(miningIconEl, r === T_TREE ? 'axe' : 'pick');
+    miningTextEl.textContent = r === T_TREE
+      ? `Kappen · ${amt} hout resterend`
+      : `Mijnen: ${rName} (veld: ${amt} resterend)`;
   } else {
-    statusEl.hidden = true;
+    const idx = mouse.tileY * world.w + mouse.tileX;
+    const rate = mouse.tileX >= 0 && mouse.tileX < world.w && world.oil[idx];
+    statusEl.hidden = !rate;
+    if (rate) {
+      ItemIcons.show(miningIconEl, 'crude_oil');
+      miningTextEl.textContent = `Oliebron · ${rate} olie/s`;
+    }
   }
 }
 
-function drawPerson(sx, sy, ts, color, name, mining, mt, cx, cy, ts2, craft) {
-  const r = ts * 0.32;
-  // schaduw
-  ctx.fillStyle = 'rgba(0,0,0,0.25)';
-  ctx.beginPath(); ctx.ellipse(sx, sy + r * 0.75, r * 0.9, r * 0.4, 0, 0, 7); ctx.fill();
-  // lichaam
-  ctx.fillStyle = color;
-  ctx.beginPath(); ctx.arc(sx, sy, r, 0, 7); ctx.fill();
-  ctx.strokeStyle = 'rgba(0,0,0,0.55)'; ctx.lineWidth = 2; ctx.stroke();
-  // oogje (richting? simpel: licht puntje)
-  ctx.fillStyle = 'rgba(255,255,255,0.9)';
-  ctx.beginPath(); ctx.arc(sx + r * 0.25, sy - r * 0.2, r * 0.22, 0, 7); ctx.fill();
-  // naam
-  ctx.font = `600 ${Math.max(11, ts * 0.3)}px Segoe UI, sans-serif`;
-  ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.75)';
-  ctx.strokeText(name, sx, sy - r - 6);
-  ctx.fillStyle = '#fff';
-  ctx.fillText(name, sx, sy - r - 6);
-  // mijn-indicator
-  if (mining && mt) {
-    const mx2 = (mt.x + 0.5 - cx) * ts2 + innerWidth / 2;
-    const my2 = (mt.y + 0.5 - cy) * ts2 + innerHeight / 2;
+function drawPerson(p, name, mining, ox, oy, ts, time) {
+  if (p.car) return;
+  const sx = ox + (p.x + .5) * ts;
+  const sy = oy + (p.y + .5) * ts;
+  const padding = 3 * ts + 40;
+  if (sx < -padding || sy < -padding || sx > innerWidth + padding || sy > innerHeight + padding) return;
+
+  const target = mining && p.mt;
+  const facing = target ? EngineerArt.face(target.x + .5 - p.x, target.y + .5 - p.y, p.facing) : p.facing;
+  const tool = target ? (world.tiles[target.y * world.w + target.x] === T_TREE ? 'axe' : 'pick') : null;
+  EngineerArt.draw(ctx, sx, sy, ts, p.color, facing, target ? 0 : p.stride, tool, time);
+
+  const labelY = sy - ts * .56 - 4;
+  ctx.textAlign = 'center';
+  ctx.font = `600 ${Math.max(11, ts * .3)}px Segoe UI, sans-serif`;
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(0,0,0,.8)';
+  ctx.strokeText(name, sx, labelY);
+  ctx.fillStyle = p.color;
+  ctx.fillText(name, sx, labelY);
+  if (target) {
     ctx.fillStyle = '#ffd479';
-    ctx.beginPath(); ctx.arc(mx2, my2, Math.max(2.5, ts2 * 0.1), 0, 7); ctx.fill();
+    ctx.beginPath();
+    ctx.arc(ox + (target.x + .5) * ts, oy + (target.y + .5) * ts, Math.max(2.5, ts * .1), 0, Math.PI * 2);
+    ctx.fill();
   }
   // craft-laadbar onder het personage
+  const craft = p.craft;
   if (craft) {
-    const w = Math.max(36, ts2 * 1.1), h = Math.max(7, ts2 * 0.18);
-    const by = sy + r + 5;
+    const w = Math.max(36, ts * 1.1), h = Math.max(7, ts * .18);
+    const iconSize = Math.max(16, ts * .5);
+    const by = sy + ts * .51 + iconSize + 4;
     ctx.fillStyle = 'rgba(0,0,0,0.65)';
     ctx.fillRect(sx - w / 2, by, w, h);
     ctx.fillStyle = '#7fd1b0';
@@ -1329,29 +1580,37 @@ function drawPerson(sx, sy, ts, color, name, mining, mt, cx, cy, ts2, craft) {
     ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1;
     ctx.strokeRect(sx - w / 2, by, w, h);
     // icon van het item dat bezig is + que-teller
-    ctx.font = `${Math.max(11, ts2 * 0.28)}px Segoe UI, sans-serif`;
+    ctx.font = `${Math.max(11, ts * .28)}px Segoe UI, sans-serif`;
     ctx.fillStyle = '#fff';
-    ctx.fillText(itemIcon(craft.id) + (craft.n > 1 ? ` ×${craft.n}` : ''), sx, by - 4);
+    ItemIcons.draw(ctx, craft.id, sx - (craft.n > 1 ? iconSize * 0.45 : 0), by - iconSize / 2 - 1, iconSize);
+    if (craft.n > 1) ctx.fillText(`×${craft.n}`, sx + iconSize * 0.48, by - 4);
   }
 }
 
 // ---------------- hotbar
-function selectPlacing(type) {
+function setCheatMode(enabled) {
+  cheatEnabled = enabled;
+  document.getElementById('hotbar').hidden = !enabled;
+  if (!enabled && placing?.free) placing = null;
+  updateHotbar();
+}
+
+function selectPlacing(type, free = false) {
+  if (free && !cheatEnabled) return;
   if (openPanel) closePanel();
-  if (placing && placing.type === type) {
+  if (placing && placing.type === type && placing.free === free) {
     placing = null;               // nogmaals kiezen = annuleren
   } else {
-    placing = { type, rot: placing ? placing.rot : 0 };
+    placing = { type, rot: placing ? placing.rot : 0, free, exit: false };
   }
   updateHotbar();
 }
 function updateHotbar() {
   for (const el of hotbarEls) {
     const type = el.dataset.type;
-    el.classList.toggle('active', !!(placing && placing.type === type));
-    el.classList.toggle('placing', !!(placing && placing.type === type));
-    if (placing && placing.type === type) {
-      const d = DIRS[placing.rot % 4];
+    el.classList.toggle('active', !!(placing?.free && placing.type === type));
+    el.classList.toggle('placing', !!(placing?.free && placing.type === type));
+    if (placing?.free && placing.type === type) {
       el.querySelector('.hb-rot').textContent =
         ['→', '↓', '←', '↑'][placing.rot % 4];
     }
@@ -1360,8 +1619,8 @@ function updateHotbar() {
   if (hint) {
     if (placing) {
       hint.hidden = false;
-      const d = DIRS[placing.rot % 4];
-      hint.textContent = `${BUILD_DEFS[placing.type].name} — klik om te plaatsen · R draait (${['rechts','omlaag','links','omhoog'][placing.rot % 4]}) · rechtermuisknop/Esc annuleert`;
+      hint.textContent = `${BUILD_DEFS[placing.type].name} — klik om te plaatsen · ${keyName(BINDS.rotate)} draait (${['rechts','omlaag','links','omhoog'][placing.rot % 4]}) · rechtermuisknop/Esc annuleert` + (Industry.beltKind(placing.type) === 'underground'
+        ? ` · ${keyName(BINDS.beltEnd)} wisselt (${placing.exit ? 'uitgang' : 'ingang'})` : '');
     } else hint.hidden = true;
   }
 }
@@ -1372,20 +1631,19 @@ function buildHotbar() {
   bar.innerHTML = '';
   hotbarEls.length = 0;
   const order = BUILD_ORDER;
-  const keyLabels = BINDS.hot.map(keyName);
   order.forEach((type, i) => {
     const def = BUILD_DEFS[type];
     const el = document.createElement('div');
     el.className = 'hb-slot';
     el.dataset.type = type;
     el.innerHTML =
-      `<div class="hb-icon">${def.icon}</div>` +
-      `<span class="hb-key">${keyLabels[i]}</span>` +
+      `<span class="hb-key">${BINDS.hot[i] ? keyName(BINDS.hot[i]) : ''}</span>` +
       `<span class="hb-rot"></span>`;
+    el.prepend(ItemIcons.element(type, 'hb-icon'));
     el.title = def.name;
     el.addEventListener('mousedown', (e) => {
       e.preventDefault(); e.stopPropagation();
-      selectPlacing(type);
+      selectPlacing(type, true);
     });
     bar.appendChild(el);
     hotbarEls.push(el);
@@ -1394,6 +1652,7 @@ function buildHotbar() {
 
 // ---------------- machine-paneel (kist / miner)
 const panelEl = document.getElementById('machinePanel');
+const labResearchBtn = document.getElementById('labResearchBtn');
 const panelTitleEl = document.getElementById('machineTitle');
 const panelSlotsEl = document.getElementById('machineSlots');
 const legendEl = document.getElementById('machineLegend');
@@ -1435,16 +1694,16 @@ function buildPanelSlots(n, labels) {
 
 let acRecipeRow = null;    // recept-keuzerij in het autocrafter-paneel
 let acRecipeEls = new Map();
-let acLastSlotCount = -1;
+let acPanelRecipe = null;
 
 // in-slots (per materiaal van het recept) + output-slot voor de autocrafter
 function acSlotCount(b) {
-  const rec = b.ac && b.ac.recipe ? CRAFT_UI.find(c => c.id === b.ac.recipe) : null;
+  const rec = b.ac?.recipe ? CRAFT_UI.find(c => c.id === b.ac.recipe) : null;
   return (rec ? rec.inputs.length : 0) + 1;
 }
 function acSlotLabels(b) {
-  const rec = b.ac && b.ac.recipe ? CRAFT_UI.find(c => c.id === b.ac.recipe) : null;
-  const labels = rec ? rec.inputs.map(([id, n]) => `${itemIcon(id)} ${n}× ${itemName(id)}`) : [];
+  const rec = b.ac?.recipe ? CRAFT_UI.find(c => c.id === b.ac.recipe) : null;
+  const labels = rec ? rec.inputs.map(([id, n]) => `${n}× ${itemName(id)}`) : [];
   labels.push(`⬆ ${b.ac && b.ac.recipe ? itemName(b.ac.recipe) : 'resultaat'}`);
   return labels;
 }
@@ -1461,56 +1720,61 @@ function buildAcRecipeRow(b) {
   acRecipeEls.clear();
   const mkBtn = (key, label) => {
     const btn = document.createElement('button');
-    btn.className = 'ac-recipe' + (key === (b.ac && b.ac.recipe) ? ' active' : '');
-    btn.textContent = label;
+    btn.className = 'ac-recipe' + (key === ((b.ac || b.industry)?.recipe ?? null) ? ' active' : '');
+    const text = document.createElement('span');
+    text.textContent = label;
+    if (key) btn.append(ItemIcons.element(key));
+    btn.append(text);
+    const process = Industry.processes[key];
+    if (process) {
+      const ingredients = Object.entries({ ...process.inputs, ...process.fluids }).map(([id, n]) => `${n}× ${itemName(id)}`);
+      btn.title = `${ingredients.join(' + ')} → ${process.output.n}× ${itemName(process.output.id)} · ${process.seconds}s`;
+    } else btn.title = label;
     btn.addEventListener('mousedown', (e) => {
       e.preventDefault(); e.stopPropagation();
       if (e.button !== 0) return;
-      if (key === (b.ac && b.ac.recipe)) return;
+      if (key === ((b.ac || b.industry)?.recipe ?? null)) return;
       send({ t: 'acreceipt', id: b.id, recipe: key }); // null = geen recept
-      b.ac = b.ac || { prog: 0, recipe: null, inputs: [], out: null };
-      b.ac.recipe = key; // optimistisch; server bevestigt via bupdate
-      b.ac.prog = 0;
-      renderPanel();
     });
     acRecipeEls.set(key, btn);
     acRecipeRow.appendChild(btn);
   };
-  for (const c of CRAFT_UI) mkBtn(c.id, itemIcon(c.id) + ' ' + itemName(c.id));
+  const recipes = PROCESSORS.has(b.type)
+    ? Object.entries(Industry.processes).filter(([, r]) => r.machine === b.type).map(([id]) => id)
+    : CRAFT_UI.map((recipe) => recipe.id);
+  for (const id of recipes) if (!recipeLock(id)) mkBtn(id, itemName(id));
   mkBtn(null, '✖ geen');
 }
 
 function openBuilding(b) {
   openPanel = { kind: b.type, id: b.id };
-  panelTitleEl.textContent =
-    b.type === 'chest' ? '📦 Kist' :
-    b.type === 'oven' ? '🔥 Oven' :
-    b.type === 'autocrafter' ? '🏭 Autocrafter' :
-    b.type === 'boiler' ? '♨️ Boiler' :
-    b.type === 'generator' ? '⚡ Stoomgenerator' :
-    b.type === 'pole' ? '🗼 Stroompaal' :
-    b.type === 'pump' ? '💧 Waterpomp' : '⛏️ Miner (interne buffer)';
+  labResearchBtn.hidden = b.type !== 'lab';
+  const title = document.createElement('span');
+  title.textContent = itemName(b.type);
+  panelTitleEl.replaceChildren(ItemIcons.element(b.type), title);
   if (acRecipeRow && acRecipeRow.parentNode) acRecipeRow.remove();
   acRecipeEls.clear();
-  acLastSlotCount = -1;
-  if (b.type === 'autocrafter') buildAcRecipeRow(b);
-  const labels = b.type === 'oven' ? ['⬇ erts in', '⬇ kool in', '⬆ staaf uit']
-    : b.type === 'boiler' ? ['⬇ kool in']
-    : b.type === 'autocrafter' ? acSlotLabels(b) : null;
+  if (ASSEMBLERS.has(b.type) || PROCESSORS.has(b.type)) buildAcRecipeRow(b);
+  const labels = OVENS.has(b.type) ? ['⬇ Grondstof', '⬇ Brandstof', '⬆ Product']
+    : b.type === 'lab' ? ['Rode science', 'Groene science']
+    : b.type === 'boiler' || b.type === 'car' ? ['Brandstof']
+    : ASSEMBLERS.has(b.type) ? acSlotLabels(b) : null;
   buildPanelSlots(b.type === 'chest' ? 16
-    : b.type === 'oven' ? 3
+    : OVENS.has(b.type) ? 3
+    : b.type === 'lab' ? 2
     : b.type === 'boiler' ? 1
     : b.type === 'generator' ? 0
-    : b.type === 'autocrafter' ? acSlotCount(b)
+    : ASSEMBLERS.has(b.type) ? acSlotCount(b)
+    : b.industry ? 0
     : 1, labels);
-  acLastSlotCount = panelSlots.length;
+  acPanelRecipe = b.ac?.recipe ?? null;
   if (legendEl) {
     legendEl.textContent =
-      b.type === 'oven' ? 'erts + kool → staaf · 1 per 2 s' :
-      b.type === 'boiler' ? 'koppelt automatisch aan aangesloten buizen: blauw = water in · wit = stoom uit · grijs = leeg · 1 water + 1 kool → 10 stoom/s' :
+      OVENS.has(b.type) ? 'Brandstof per beurt · 1 kool of 2 hout' + (b.type === 'steel_furnace' ? ' · dubbele snelheid' : '') :
+      b.type === 'boiler' ? '1 water + (1 kool of 2 hout) → 10 stoom per seconde' :
       b.type === 'generator' ? 'koppelt automatisch aan aangesloten buizen: wit = stoom in · grijs = leeg · 5 stoom/s → energie · moet in paal-aura staan' :
-      b.type === 'pole' ? 'aura 5×5 · aangrenzende palen = één net' :
-      b.type === 'pump' ? '2 water/s → pijpen op de landzijde' :
+      Industry.poles[b.type] ? 'Verbindt stroomnetten' :
+      b.type === 'pump' ? '5 water/s → aangesloten pijpen' :
       '';
     legendEl.hidden = b.type === 'chest' || b.type === 'miner';
   }
@@ -1528,36 +1792,82 @@ function closePanel() {
   acRecipeEls.clear();
 }
 
+function industryStatus(b) {
+  const state = b.industry;
+  if (b.type === 'storage_tank') {
+    return state.tank?.n > .01 ? itemName(state.tank.id) + ' · ' + Math.floor(state.tank.n) + ' / 25000' : 'Tank leeg · sluit een pijp aan';
+  }
+  if (b.type === 'car') {
+    const driver = b.car.driver;
+    return (driver === myId ? keyName(BINDS.vehicle) + ' · uitstappen' : driver ? 'Bezet' : keyName(BINDS.vehicle) + ' · instappen') +
+      ' · kool of hout in de brandstofsleuf';
+  }
+  const lines = [];
+  if (b.net == null || !netEnergy[b.net]) lines.push('Geen stroom');
+  if (b.type === 'pumpjack') lines.push('Oliebron · ' + state.oilRate + '/s');
+  if (b.type === 'fluid_pump') lines.push(state.running ? 'Pompt vloeistof' : 'Sluit aan op twee pijpen');
+  const recipe = Industry.processes[state.recipe];
+  if (recipe) {
+    lines.push(itemName(state.recipe) + ' · ' + Math.floor(state.progress / recipe.seconds * 100) + '%');
+    const ports = Industry.fluidPorts({ ...b, ...state });
+    const compass = (port) => {
+      const center = Math.floor(BUILD_DEFS[b.type].size / 2);
+      const dx = port.x - b.x - center, dy = port.y - b.y - center;
+      const side = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'oost' : 'west') : (dy > 0 ? 'zuid' : 'noord');
+      const lateral = dx * -DIRS[b.rot][1] + dy * DIRS[b.rot][0];
+      return side + (lateral < 0 ? ' · links' : lateral > 0 ? ' · rechts' : '');
+    };
+    for (const port of ports) {
+      if (!port.output) lines.push(itemName(port.id) + ' ' + Math.floor(state.fluids[port.id] || 0) +
+        '/' + recipe.fluids[port.id] + ' · ' + compass(port));
+      else lines.push(itemName(port.id) + ' ' + Math.floor(state.liquidOut?.n || 0) + ' · uitgang ' + compass(port));
+    }
+  } else if (['oil_refinery', 'chemical_plant'].includes(b.type)) {
+    lines.push('Kies een recept');
+  }
+  return lines.join(' · ');
+}
+
 function renderPanel() {
   if (!openPanel) return;
   const b = buildingsById.get(openPanel.id);
   if (!b) { closePanel(); return; }
+  if (PROCESSORS.has(b.type) && (acPanelRecipe !== b.industry.recipe || panelSlots.length !== b.industry.inputs.length + 1)) {
+    acPanelRecipe = b.industry.recipe;
+    const recipe = Industry.processes[b.industry.recipe];
+    const inputs = b.industry.inputs.map((slot) => `${recipe.inputs[slot.id]}× ${itemName(slot.id)}`);
+    buildPanelSlots(inputs.length + 1, [...inputs, 'Product']);
+    for (const ps of panelSlots) slotRegistry.set(ps.el, { kind: 'm', id: b.id, slot: ps.slotIdx });
+  }
   // autocrafter: recept gewisseld? → in-slots opnieuw opbouwen
-  if (b.type === 'autocrafter' && panelSlots.length !== acSlotCount(b)) {
+  if (ASSEMBLERS.has(b.type) && acPanelRecipe !== (b.ac?.recipe ?? null)) {
     const labels = acSlotLabels(b);
     buildPanelSlots(acSlotCount(b), labels);
-    acLastSlotCount = panelSlots.length;
+    acPanelRecipe = b.ac?.recipe ?? null;
     for (const ps of panelSlots) slotRegistry.set(ps.el, { kind: 'm', id: b.id, slot: ps.slotIdx });
   }
   const slots = b.type === 'chest' ? (b.storage || []) :
-    b.type === 'oven' ? [
+    OVENS.has(b.type) ? [
       b.ore || null,
-      b.fuel > 0 ? { id: 'coal', n: b.fuel } : null,
+      b.fuel > 0 ? { id: b.fuelId || 'coal', n: b.fuel } : null,
       b.out || null,
     ] :
-    b.type === 'autocrafter' ? [...(b.ac ? b.ac.inputs : []), b.ac ? b.ac.out : null] :
+    ASSEMBLERS.has(b.type) ? [...(b.ac ? b.ac.inputs : []), b.ac ? b.ac.out : null] :
+    PROCESSORS.has(b.type) ? [...b.industry.inputs, b.industry.out] :
+    b.type === 'car' ? [b.car.fuel ? { id: b.car.fuelId || 'coal', n: b.car.fuel } : null] :
     b.type === 'boiler' ? [
-      b.fuel > 0 ? { id: 'coal', n: b.fuel } : null,
+      b.fuel > 0 ? { id: b.fuelId || 'coal', n: b.fuel } : null,
     ] :
+    b.type === 'lab' ? b.science.map((slot) => slot.n || slot.charge ? slot : null) :
     b.type === 'generator' ? [] :
     (b.store ? [b.store] : [null]);
-  // autocrafter-paneel: recept-knoppen + voortgang bijwerken
-  if (b.type === 'autocrafter') {
-    for (const [key, el] of acRecipeEls) el.classList.toggle('active', key === (b.ac && b.ac.recipe));
+  for (const [key, el] of acRecipeEls) el.classList.toggle('active', key === ((b.ac || b.industry)?.recipe ?? null));
+  // autocrafter-paneel: voortgang bijwerken
+  if (ASSEMBLERS.has(b.type)) {
     if (legendEl) {
       const rec = b.ac && b.ac.recipe;
       if (rec) {
-        const frac = Math.min(1, Math.max(0, (b.ac.prog || 0) / AC_CRAFT_TIME));
+        const frac = Math.min(1, Math.max(0, (b.ac.prog || 0) / craftDuration(rec)));
         legendEl.textContent = `maakt ${itemName(rec)} · ${Math.floor(frac * 100)}%`;
         legendEl.hidden = false;
       } else {
@@ -1572,16 +1882,23 @@ function renderPanel() {
       legendEl.textContent = `stoombuffer: ${Math.floor(b.steam || 0)} · ` + (b.net == null
         ? 'geen stroompaal in aura — levert niks op'
         : `net: ${netEnergy[b.net] || 0} energie opgeslagen`);
-    } else if (b.type === 'pole') {
+    } else if (Industry.poles[b.type]) {
       legendEl.textContent = b.net == null
         ? 'geen net' : `net: ${netEnergy[b.net] || 0} energie opgeslagen`;
     } else if (b.type === 'boiler') {
       const pct = b.prog > 0 ? ` · ${Math.floor(Math.min(1, b.prog / 1000) * 100)}%` : '';
-      legendEl.textContent = `water: ${Math.floor(b.water || 0)} · stoombuffer: ${b.out ? Math.floor(b.out.n) : 0}` + pct;
+      legendEl.textContent = `water: ${Math.floor(b.water || 0)} · stoombuffer: ${b.out ? Math.floor(b.out.n) : 0}` + pct + ' · 1 kool of 2 hout per beurt';
+    } else if (b.type === 'lab') {
+      const active = technologies[researchState.queue[0]];
+      legendEl.textContent = b.net == null || !netEnergy[b.net] ? 'Geen stroom'
+        : !active ? `Kies een onderzoek met ${keyName(BINDS.research)}` : active.packs.every((id) => b.science.some((slot) => slot.id === id && (slot.n || slot.charge)))
+          ? active.name : 'Wacht op science packs';
+    } else if (b.industry || b.type === 'car') {
+      legendEl.textContent = industryStatus(b);
     } else if (POWER_CONSUMERS.has(b.type)) {
       legendEl.textContent = b.net == null
-        ? '⚡ geen stroom — geen paal in de buurt (max 2 tegels)'
-        : `⚡ net: ${netEnergy[b.net] || 0} energie opgeslagen`;
+        ? 'Geen stroom · buiten bereik van een paal'
+        : `Net: ${netEnergy[b.net] || 0} energie opgeslagen`;
     }
   }
   const n = panelSlots.length;
@@ -1589,14 +1906,13 @@ function renderPanel() {
     const ps = panelSlots[i];
     const s = slots[i] || null;
     if (s && ITEMS[s.id]) {
-      ps.item.textContent = itemIcon(s.id);
+      ItemIcons.show(ps.item, s.id);
       ps.item.style.display = 'flex';
-      ps.item.style.background = RES[s.id] ? RES[s.id].color + '22' : 'transparent';
-      ps.el.title = `${itemName(s.id)} × ${s.n}`;
-      ps.count.textContent = s.n;
+      ps.el.title = `${itemName(s.id)} × ${s.n}${s.charge ? ` · ${Math.round(s.charge * 100)}% in gebruik` : ''}`;
+      ps.count.textContent = s.n || (s.charge ? `${Math.round(s.charge * 100)}%` : '');
       ps.count.style.display = 'block';
     } else {
-      ps.item.textContent = '';
+      ItemIcons.show(ps.item);
       ps.item.style.display = 'none';
       ps.count.style.display = 'none';
       ps.el.title = '';
@@ -1610,11 +1926,11 @@ const tabInvEl = document.getElementById('tabInv');
 const tabCraftEl = document.getElementById('tabCraft');
 const invTabEl = document.getElementById('invTab');
 const craftTabEl = document.getElementById('craftTab');
-const craftGridEl = document.getElementById('craftSlots');
 
 function setInvCraftTab(tab) {
   if (!invCraftEl) return;
   const isInv = tab === 'inv';
+  invCraftEl.classList.toggle('crafting', !isInv);
   tabInvEl.classList.toggle('active', isInv);
   tabCraftEl.classList.toggle('active', !isInv);
   invTabEl.hidden = !isInv;
@@ -1634,6 +1950,7 @@ function initInvCraftTabs() {
 
 // craft-badges (queue-tellers) in sync houden met de server: per recept, alleen zichtbaar als er iets in de queue zit
 function setCraftBadges(counts) {
+  craftCounts = counts;
   for (const el of document.querySelectorAll('.craft-q')) {
     const n = counts[el.dataset.id] || 0;
     el.hidden = n === 0;
@@ -1642,35 +1959,160 @@ function setCraftBadges(counts) {
 }
 
 function buildCraftPanel() {
-  if (!craftGridEl) return;
-  craftGridEl.innerHTML = '';
-  for (const c of CRAFT_UI) {
-    const slot = document.createElement('div');
+  const partGrid = document.getElementById('partCraftSlots');
+  const buildingGrid = document.getElementById('buildingCraftSlots');
+  partGrid.replaceChildren();
+  buildingGrid.replaceChildren();
+  document.getElementById('buildingCraftGroup').hidden = !CRAFT_UI.some((r) => BUILD_DEFS[r.id]);
+  for (const { id, inputs, n, machineOnly } of CRAFT_UI) {
+    const slot = document.createElement('button');
+    slot.type = 'button';
     slot.className = 'craft-slot';
-    const icon = document.createElement('div');
-    icon.className = 'craft-icon';
-    icon.textContent = itemIcon(c.id);
-    const q = document.createElement('div');
-    q.className = 'craft-q';
-    q.hidden = true; // que-teller: aantal keer geklikt
-    q.dataset.id = c.id; // badge per recept koppelen
-    slot.appendChild(q);
-    const name = document.createElement('div');
+    const icon = ItemIcons.element(id, 'craft-icon');
+    const queue = document.createElement('span');
+    queue.className = 'craft-q';
+    queue.hidden = true;
+    queue.dataset.id = id;
+    const name = document.createElement('span');
     name.className = 'craft-name';
-    name.textContent = itemName(c.id);
-    slot.appendChild(icon);
-    slot.appendChild(name);
-    const recipe = c.inputs.map(([id, n]) => `${n}× ${itemName(id)}`).join(' + ');
-    slot.title = `${itemName(c.id)} — recept: ${recipe}`;
-    slot.addEventListener('mousedown', (e) => {
-      e.preventDefault(); e.stopPropagation();
-      if (e.button === 0) send({ t: 'craft', id: c.id });        // links = +1 in de queue
-      else if (e.button === 2) send({ t: 'cunqueue', id: c.id }); // rechts = −1 uit de queue
+    name.textContent = n > 1 ? `${itemName(id)} ×${n}` : itemName(id);
+    const costs = document.createElement('span');
+    costs.className = 'craft-costs';
+    for (const [ingredient, amount] of inputs) {
+      const cost = document.createElement('span');
+      cost.className = 'item-quantity';
+      cost.append(ItemIcons.element(ingredient), String(amount));
+      costs.appendChild(cost);
+    }
+    const recipe = inputs.map(([ingredient, amount]) => `${amount}× ${itemName(ingredient)}`).join(' + ');
+    slot.title = `${n}× ${itemName(id)} — ${recipe}`;
+    const lock = recipeLock(id);
+    if (lock) { slot.disabled = true; slot.title += ` · Onderzoek eerst ${lock}`; }
+    else if (machineOnly) { slot.disabled = true; slot.title += ' · Alleen in een assembling machine'; }
+    slot.setAttribute('aria-label', slot.title);
+    slot.append(icon, queue, name, costs);
+    slot.addEventListener('click', () => send({ t: 'craft', id }));
+    slot.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      send({ t: 'cunqueue', id });
     });
-    slot.addEventListener('contextmenu', (e) => e.preventDefault());
-    craftGridEl.appendChild(slot);
+    (BUILD_DEFS[id] ? buildingGrid : partGrid).appendChild(slot);
+  }
+  setCraftBadges(craftCounts);
+}
+
+// ---------------- gedeeld onderzoek
+const researchPanel = document.getElementById('researchPanel');
+const researchCards = new Map();
+
+function recipeLock(id) {
+  const tech = techByRecipe[id];
+  return tech && !researchState.completed.includes(tech) ? technologies[tech].name : null;
+}
+
+function craftDuration(id) {
+  return CRAFT_UI.find((recipe) => recipe.id === id)?.ms || AC_CRAFT_TIME;
+}
+
+function toggleResearch() {
+  if (!joined || !Object.keys(technologies).length) return;
+  researchPanel.hidden = !researchPanel.hidden;
+  if (!researchPanel.hidden) renderResearch();
+}
+
+function buildResearchPanel() {
+  const list = document.getElementById('researchTech');
+  list.replaceChildren();
+  researchCards.clear();
+  for (const [id, tech] of Object.entries(technologies)) {
+    const card = document.createElement('article');
+    card.className = 'research-card';
+    const name = document.createElement('h3');
+    name.textContent = tech.name;
+    const cost = document.createElement('p');
+    cost.className = 'research-cost';
+    for (const pack of tech.packs) {
+      const quantity = document.createElement('span');
+      quantity.className = 'item-quantity';
+      const icon = ItemIcons.element(pack);
+      icon.alt = itemName(pack);
+      quantity.append(icon, String(tech.units));
+      cost.appendChild(quantity);
+    }
+    cost.append(` · ${tech.seconds} s per set`);
+    const unlocks = document.createElement('p');
+    unlocks.className = 'research-cost';
+    for (const recipe of tech.unlocks) {
+      const item = document.createElement('span');
+      item.className = 'item-quantity';
+      item.append(ItemIcons.element(recipe), itemName(recipe));
+      unlocks.appendChild(item);
+    }
+    const progress = document.createElement('progress');
+    progress.max = tech.units;
+    progress.setAttribute('aria-label', tech.name);
+    const actions = document.createElement('div');
+    actions.className = 'research-actions';
+    const status = document.createElement('span');
+    status.className = 'research-card-status';
+    const start = document.createElement('button');
+    start.type = 'button';
+    start.textContent = 'Start';
+    start.addEventListener('click', () => send({ t: 'research', action: 'start', id }));
+    const queue = document.createElement('button');
+    queue.type = 'button';
+    queue.addEventListener('click', () => send({ t: 'research', action: researchState.queue.includes(id) ? 'remove' : 'queue', id }));
+    actions.append(status, start, queue);
+    card.append(name, cost, unlocks, progress, actions);
+    list.appendChild(card);
+    researchCards.set(id, { card, progress, status, start, queue });
   }
 }
+
+function renderResearch() {
+  const active = researchState.queue[0];
+  const waiting = researchState.queue.slice(1).map((id) => technologies[id].name);
+  document.getElementById('researchNow').textContent = active
+    ? `Actief · ${technologies[active].name}` : 'Geen actief onderzoek';
+  const queueInfo = document.getElementById('researchQueue');
+  queueInfo.textContent = waiting.join(' → ');
+  queueInfo.hidden = !waiting.length;
+  for (const [id, { card, progress, status, start, queue }] of researchCards) {
+    const tech = technologies[id];
+    const done = researchState.completed.includes(id);
+    const missing = tech.requires.filter((required) => !researchState.completed.includes(required));
+    const position = researchState.queue.indexOf(id);
+    card.classList.toggle('research-active', id === active);
+    card.classList.toggle('research-completed', done);
+    progress.value = researchState.progress[id] || 0;
+    status.textContent = done ? 'Voltooid' : position === 0
+      ? `${Math.floor(progress.value / tech.units * 100)}%`
+      : position > 0 ? `Wachtrij · ${position}`
+      : missing.length ? `Vereist ${missing.map((required) => technologies[required].name).join(' en ')}` : 'Beschikbaar';
+    start.hidden = done || position === 0;
+    start.disabled = missing.length > 0;
+    queue.hidden = done;
+    queue.textContent = position === 0 ? 'Stop' : position > 0 ? 'Verwijder' : 'Wachtrij +';
+  }
+}
+
+function updateResearch(state) {
+  const unlocked = state.completed.length !== researchState.completed.length;
+  researchState = state;
+  if (unlocked) {
+    buildCraftPanel();
+    const building = openPanel && buildingsById.get(openPanel.id);
+    if (building && (ASSEMBLERS.has(building.type) || PROCESSORS.has(building.type))) buildAcRecipeRow(building);
+  }
+  if (!researchPanel.hidden) renderResearch();
+  if (openPanel) renderPanel();
+}
+
+document.getElementById('researchBtn').addEventListener('click', toggleResearch);
+document.getElementById('researchClose').addEventListener('click', toggleResearch);
+document.getElementById('labResearchBtn').addEventListener('click', () => {
+  if (researchPanel.hidden) toggleResearch();
+});
 
 // ---------------- toast
 let toastEl = null, toastTimer = null;
@@ -1687,6 +2129,7 @@ function toast(msg) {
 }
 
 // ---------------- start
+for (const el of document.querySelectorAll('[data-ui-icon]')) el.prepend(ItemIcons.element(el.dataset.uiIcon));
 buildInventory();
 buildHotbar();
 buildCraftPanel();
@@ -1696,6 +2139,7 @@ document.getElementById('nameInput').value = savedName;
 document.getElementById('nameInput').focus();
 
 function start() {
+  if (joined || (ws && ws.readyState !== WebSocket.CLOSED)) return;
   const name = document.getElementById('nameInput').value.trim() || 'Speler';
   localStorage.setItem('fabriek_name', name);
   connect(name);
@@ -1746,7 +2190,7 @@ function doRebind(e) {
   else BINDS[rebindKey] = code;
   saveBinds();
   rebindKey = null;
-  renderBindList(); updateHotbar();
+  renderBindList(); buildHotbar(); updateHotbar();
 }
 
 document.getElementById('controlsBtn').addEventListener('click', () => {
@@ -1759,7 +2203,7 @@ document.getElementById('bindClose').addEventListener('click', () => {
 document.getElementById('bindReset').addEventListener('click', () => {
   BINDS = { ...DEFAULT_BINDS, hot: [...DEFAULT_BINDS.hot] };
   saveBinds(); rebindKey = null;
-  renderBindList(); updateHotbar();
+  renderBindList(); buildHotbar(); updateHotbar();
 });
 
 requestAnimationFrame(draw);
