@@ -238,6 +238,7 @@ function connect(name) {
         break;
       }
       case 'mined': {
+        if (m.by >= 0) FactoryAudio.play(m.res === 'wood' ? 'chop' : 'mine', nearbySound(m.x, m.y));
         const pid = m.patch;
         if (pid != null && world.patches && world.patches[pid]) {
           const patch = world.patches[pid];
@@ -280,8 +281,15 @@ function connect(name) {
         }
         break;
       }
-      case 'place': applyBuilding(m.b); break;
-      case 'remove': removeBuilding(m.id); break;
+      case 'place':
+        applyBuilding(m.b);
+        FactoryAudio.play('build', nearbySound(m.b.x, m.b.y));
+        break;
+      case 'remove':
+        removeBuilding(m.id);
+        FactoryAudio.play('remove', nearbySound(m.x, m.y));
+        break;
+      case 'craftdone': FactoryAudio.play('craft'); break;
       case 'bupdate': updateBuilding(m); break;
       case 'belts': receiveBeltItems(m.items || []); pipeState = m.pipes || {}; break;
       case 'nets': netEnergy = { ...m.nets }; if (openPanel) renderPanel(); break;
@@ -293,6 +301,12 @@ function connect(name) {
     if (joined) setTimeout(() => location.reload(), 1200);
     else toast('Kan geen verbinding maken met de server. Probeer opnieuw.');
   };
+}
+
+function nearbySound(x, y) {
+  if (!self || !Number.isFinite(x) || !Number.isFinite(y)) return 0;
+  const distance = Math.hypot(x + .5 - self.x, y + .5 - self.y);
+  return Math.max(0, 1 - distance / 14) ** 2;
 }
 
 function addPlayer(b) {
@@ -2100,6 +2114,7 @@ function updateResearch(state) {
   const unlocked = state.completed.length !== researchState.completed.length;
   researchState = state;
   if (unlocked) {
+    FactoryAudio.play('research');
     buildCraftPanel();
     const building = openPanel && buildingsById.get(openPanel.id);
     if (building && (ASSEMBLERS.has(building.type) || PROCESSORS.has(building.type))) buildAcRecipeRow(building);
@@ -2140,6 +2155,7 @@ document.getElementById('nameInput').focus();
 
 function start() {
   if (joined || (ws && ws.readyState !== WebSocket.CLOSED)) return;
+  void FactoryAudio.activate();
   const name = document.getElementById('nameInput').value.trim() || 'Speler';
   localStorage.setItem('fabriek_name', name);
   connect(name);

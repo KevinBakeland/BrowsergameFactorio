@@ -1849,6 +1849,7 @@ function tick() {
         for (const [id, n] of Object.entries(r.inputs)) removeItem(p, id, n);
         storeOrDrop(p, r.output.id, r.output.n);
         sendInv(p);
+        send(p, { t: 'craftdone' });
       } else {
         send(p, { t: 'perr', msg: 'craft-queue: te weinig materialen, item overgeslagen' });
       }

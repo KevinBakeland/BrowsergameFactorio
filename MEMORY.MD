@@ -1,5 +1,11 @@
 # Fabriek.io — werknotities
 
+## Muziek en fabrieksgeluiden (2026-12-01)
+Goedgekeurd plan: voeg een originele industriële soundtrack en spelgeluiden toe, met een dempknop die de keuze onthoudt. Start audio vanuit een gebruikersactie en koppel effecten aan bevestigde acties.
+
+- De browser speelt een originele Web Audio-soundtrack met 32 maten en zachte synthlagen. Er zijn geluiden voor bouwen, slopen, erts mijnen, hout kappen, handcraften en onderzoek afronden. Bouw-, sloop- en mijngeluiden worden zachter op afstand. De dempknop onthoudt de keuze en audio pauzeert in een verborgen tabblad.
+- Chrome en een aparte lokale gameserver bevestigden echt audiosignaal, hout hakken, een kist craften, bouwen en slopen, het onderzoekssignaal met testdata en dempen met behoud van keuze na herladen. Syntaxis en `git diff --check` slagen. Mobiele audio en het volledige muziekstuk zijn niet beluisterd. Herstart de gameserver voor de bevestiging van afgeronde crafts.
+
 ## GitHub consolideren op master (2026-12-01)
 Goedgekeurd plan: commit de huidige gamewijzigingen op `master`, neem de geschiedenis van `main` mee met behoud van de actuele gamebestanden, zet `master` als standaardbranch op GitHub en verwijder daarna `main`.
 

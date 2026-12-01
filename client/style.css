@@ -186,12 +186,13 @@ html, body { height: 100%; overflow: hidden; overflow: clip; background: #0b0f14
   position: fixed; right: 12px; bottom: 12px; width: 220px;
   pointer-events: auto; z-index: 6;
 }
-#controlsBtn {
+#soundBtn { margin-top: 5px; }
+#controlsBtn, #soundBtn {
   background: rgba(12,17,24,.85); color: #c7d4e0; border: 1px solid #2a3644;
   border-radius: 10px; padding: 8px 14px; font-size: 12.5px; cursor: pointer;
   transition: background .1s, color .1s;
 }
-#controlsBtn:hover { background: rgba(87,201,155,.16); color: #e8f1f8; border-color: #57c99b; }
+#controlsBtn:hover, #soundBtn:hover { background: rgba(87,201,155,.16); color: #e8f1f8; border-color: #57c99b; }
 
 /* keybinds panel */
 #bindPanel {
