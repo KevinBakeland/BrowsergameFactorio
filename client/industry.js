@@ -36,7 +36,7 @@ const Industry = (() => {
   };
   const liquids = { water: '#62b8df', steam: '#e0edeb', crude_oil: '#bd8d60', petroleum_gas: '#cf9cd7', sulfuric_acid: '#d2c958' };
   const poles = {
-    pole: { reach: 1.5, coverage: 2 },
+    pole: { reach: 4, coverage: 2 },
     pole_medium: { reach: 9, coverage: 3 },
     pole_big: { reach: 30, coverage: 2 },
   };

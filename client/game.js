@@ -1386,6 +1386,68 @@ function updatePersonPosition(person, dt) {
   }
 }
 
+// Teken elektrische draden tussen stroompalen die aan elkaar gekoppeld zijn:
+// zelfde net EN binnen elkaars reach (spiegt de server-logic van rebuildNets).
+// Daardoor zie je exact welke palen in één net zitten en waar de koppelingsgaten zitten.
+function drawPowerWires(cx, cy, ts, t) {
+  const poles = [];
+  for (const b of buildingsById.values()) {
+    if (!Industry.poles[b.type] || b.net == null) continue;
+    const size = Industry.buildings[b.type]?.size || 1;
+    const wx = b.x + size / 2;
+    const wy = b.y + size / 2;
+    // aanslagpunt = de kop van de paal (net boven het tegelmidden)
+    const sx = (wx - cx) * ts + innerWidth / 2;
+    const sy = (wy - cy) * ts + innerHeight / 2 - ts * 0.45;
+    poles.push({ x: wx, y: wy, sx, sy, net: b.net, reach: Industry.poles[b.type].reach });
+  }
+  const n = poles.length;
+  if (n < 2) return;
+
+  // alle geldige kanten (zelfde net + binnen bereik), gesorteerd op afstand
+  const edges = [];
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const a = poles[i], b = poles[j];
+      if (a.net !== b.net) continue;
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (d > Math.min(a.reach, b.reach)) continue;
+      edges.push({ i, j, d });
+    }
+  }
+  if (edges.length === 0) return;
+  edges.sort((p, q) => p.d - q.d);
+
+  // Kruskal (union-find): per net één minimale boom, dus geen dubbele draden of lusjes.
+  const parent = new Array(n).fill(-1);
+  const find = (x) => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
+  const chosen = [];
+  for (const e of edges) {
+    if (parent[e.i] === -1) parent[e.i] = e.i;
+    if (parent[e.j] === -1) parent[e.j] = e.j;
+    const ri = find(e.i), rj = find(e.j);
+    if (ri === rj) continue; // zou een lus vormen -> sla over
+    parent[ri] = rj;
+    chosen.push(e);
+  }
+
+  for (const e of chosen) {
+    const a = poles[e.i], b = poles[e.j];
+    if (Math.max(a.sx, b.sx) < -80 || Math.min(a.sx, b.sx) > innerWidth + 80 ||
+        Math.max(a.sy, b.sy) < -80 || Math.min(a.sy, b.sy) > innerHeight + 80) continue;
+    const on = (netEnergy[a.net] || 0) > 0;
+    const dist = Math.hypot(a.sx - b.sx, a.sy - b.sy);
+    const mx = (a.sx + b.sx) / 2;
+    const my = (a.sy + b.sy) / 2 + Math.min(40, dist * 0.12); // zacht zakkende draad
+    ctx.strokeStyle = on ? 'rgba(255,224,120,0.9)' : 'rgba(120,128,138,0.65)';
+    ctx.lineWidth = Math.max(1, ts * 0.05);
+    ctx.beginPath();
+    ctx.moveTo(a.sx, a.sy);
+    ctx.quadraticCurveTo(mx, my, b.sx, b.sy);
+    ctx.stroke();
+  }
+}
+
 function draw() {
   requestAnimationFrame(draw);
 
@@ -1479,6 +1541,9 @@ function draw() {
     ctx.lineWidth = 1.5;
     ctx.strokeRect(sx - ts / 2, sy - ts / 2, ts, ts);
   }
+
+  // draden tussen gekoppelde stroompalen (achter de palen)
+  drawPowerWires(cx, cy, ts, t);
 
   // machines (bovenop de tegels)
   for (const b of buildingsById.values()) {

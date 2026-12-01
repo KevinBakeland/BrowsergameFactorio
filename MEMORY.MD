@@ -1,5 +1,33 @@
 # Fabriek.io — werknotities
 
+## README (2026-12-01)
+Goedgekeurd plan: documenteer in de README de spelinfo, de bestandsindeling en de startstappen.
+
+- Begonnen als `README.txt`, nadien **omgezet naar `README.md`** (Markdown, beter leesbaar: koppen, tabellen voor config/toetsen/chat, codeblocks, een boom-overzicht van de mappen). `README.txt` is verwijderd.
+- De startstap "server starten" bevat de (door de gebruiker aangepaste) PowerShell-regels om `VIVES_LLM_API_KEY` privé in te laden via `Read-Host` + `npm start`. De omgevingsvariabelenaam `VIVES_LLM_API_KEY` is geverifieerd in `server/game-help.js`.
+- Inhoud: vereisten (Node >= 16), `npm install` + `npm start`, openen op `http://localhost:3000`, omgevingsvariabelen `PORT`/`WORLD_SEED`/`VIVES_LLM_API_KEY`, toetsen (WASD, I/C/T/F/E/Y, 1..0 hotbar, `/ai`, `/cheat`), spelinhoud, mappenstructuur, dat `client/industry.js` + `client/belt-paths.js` door server én client worden gebruikt (server herstarten na wijziging), interne werking (20 TPS, 120x90 wereld, `rebuildNets`).
+- Bronnen gecontroleerd: `package.json`, `server/index.js` (start, PORT/SEED, tick-loop, static-serve op `client/`), `server/world.js` (MAP_W/H, tegelcodes), `client/index.html` (scriptvolgorde + UI), `client/game.js` (DEFAULT_BINDS), `server/game-help.js` (VIVES_LLM_API_KEY). Git: geen commit/push (niet gevraagd).
+
+## Elektrische draden tussen stroompalen (2026-12-01)
+Goedgekeurd plan: teken op de client draden tussen stroompalen die daadwerkelijk aan elkaar gekoppeld zijn, zodat je op een oogafstand ziet welke palen in één net zitten en waar de palen te ver uit elkaar staan (en dus géén net vormen). Alleen op de client; de server-netlogic blijft ongewijzigd.
+
+- Nieuwe functie `drawPowerWires(cx, cy, ts, t)` in `client/game.js`, aangeroepen in de draw-loop net vóór de machine-tekening zodat de draden achter de palen liggen. Het verzamt alle palen (`Industry.poles[b.type]` met `b.net != null`), berekent hun centrum via het footprint-formaat (`x + size/2`, dus size-2 paal = 2 tegels) en tekent tussen twee palen een zacht zakkende quadratic-lijning alleen als ze in hetzelfde net zitten ÉÉN binnen elkaars bereik (`hypot <= min(reachA, reachB)`) — zelfde test als `rebuildNets` op de server. De draad gloeit goudsgeel als het net energie heeft (`netEnergy[net] > 0`) en is anders grijs. Er is viewport-culling op de aanslagpunten.
+- De aanslagpunt ligt bij de kop van de paal (iets boven het tegelmidden), waar de bestaande knop/dwarsbalk staat, zodat de draad in de paal loopt.
+- Bug bevonden en opgelost tijdens het testen: de basispaal `pole` staat níét in `Industry.buildings` (alleen `pole_medium`/`pole_big`), dus `Industry.buildings[b.type].size` crashte per frame. Opge lost met optionele chaining (`?.size || 1`).
+
+## Minder dubbele draden + grotere paal-koppeling (2026-12-01)
+Twee opvolgende aanpassingen op verzoek: (1) in één net met veel palen zag het web van draden er rommelig uit; (2) de gewone stroompaal kon alleen coupleren als ze bijna naast elkaar stonden.
+
+- (1) `drawPowerWires` in `client/game.js` gebruikt nu Kruskal (union-find) per net over de geldige kanten (zelfde net + binnen bereik), gesorteerd op afstand: per net één minimale spanboom, dus geen dubbele draden of lusjes. Voor een rechte lijn van palen ontstaat nu één lange keten in plaats van een dicht web. De draadkleur/gloed en zakkende curve blijven dezelfde.
+- (2) `pole.reach` in `client/industry.js` van 1.5 naar 2.5. Server en client delen dit bestand (server require `../client/industry`), dus de echte net-aansluiting (`rebuildNets`) én de draden-tekening veranderen tegelijk. Server moest voor de werking worden herstart.
+- Git: geen commit/push (niet gevraagd).
+
+- Gecontroleerd: (1) in Chrome met 16 medium-palen in één net vielen 34 geldige kanten terug naar een minimale boom (geen web); screenshot `_vizboom.png`. (2) `node --check` slagt voor client en server. Een tijdelijk script laadde de echte `client/industry.js` en bevestigde dat `pole.reach` nu 2.5 is en palen op afstand 2.0 (1 tegel ertussen) én op de schuine hoek (2.24) coupleren, maar op 2.83/3.0 niet. Syntaxis slagt. Het tijdelijke script is verwijderd.
+- Nog niet getest: de nieuwe bereik door daadwerkelijk via de bouwbalk geplaatste gewone palen in een live fabriek (hier logisch + via de geladen module verifieerd, niet via een echte bouw). Server draait nu op poort 3000 (leeg wereld).
+
+- Gecontroleerd in Chrome met de lokale gameserver (zaad 1337): twee basispalen op 1 tegel in één net kregen een gouden draad, een paal in een ander net ernaast en een paal ver buiten bereik in hetzelfde net kregen géén draad. Screenshot `_vizdraden.png`. Syntaxis van `client/game.js` en `server/index.js` slagen (`node --check`).
+- Nog niet getest: echte draden via daadwerkelijk geplaatste palen in een live fabriek (hier tijdelijk via client-side geteste palen), en het uiterlijk bij grote netten met veel palen (prestaties/visuele dichtheid). Server is nu gestart op poort 3000; herstart geeft een leeg wereld.
+
 ## Muziek en fabrieksgeluiden (2026-12-01)
 Goedgekeurd plan: voeg een originele industriële soundtrack en spelgeluiden toe, met een dempknop die de keuze onthoudt. Start audio vanuit een gebruikersactie en koppel effecten aan bevestigde acties.
 
@@ -118,6 +146,7 @@ Multiplayer Factorio-achtje, Node (express + ws). Server-geautoriseerd, 20 TPS. 
 ## Git
 - Repo: https://github.com/KevinBakeland/BrowsergameFactorio (remote `origin`, branch `master`).
 - Eerste commit `eef0ca9` (2026-11-18): autocrafter-versie (server+client), 15 bestanden. `.gitignore` = `node_modules/`. `agents/` is leeg en staat dus niet in git.
+- Commit `bff18eb` (2026-12-01, gepusht op uitdrukkelijk verzoek user): map 120×90 + erts-spreiding + grote vijvers + PLAYER_SPEED 5.2 + driftvrije tick-scheduler + eerdere sessies (elektriciteit, autocrafter-fixes, zoom/keybinds) + Ideas.md + testscripts. Scratch-bestanden `_ticktest.js`/`_vizverificatie.png` bewust NIET ge-commit.
 
 ## Draaien
 - Server: `node server/index.js` (vanuit de fabriek-map) → http://localhost:3000. Na wijzigingen aan server-code: herstarten verplicht (oude terminal killen, command opnieuw).
