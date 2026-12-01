@@ -3,6 +3,8 @@
 ## GitHub consolideren op master (2026-12-01)
 Goedgekeurd plan: commit de huidige gamewijzigingen op `master`, neem de geschiedenis van `main` mee met behoud van de actuele gamebestanden, zet `master` als standaardbranch op GitHub en verwijder daarna `main`.
 
+- De gamewijzigingen staan in `4340bcf`. Merge `a41b132` bewaart de eerdere `main`-geschiedenis met de actuele `master`-bestanden. JavaScript-syntaxis en `git diff --check` slagen. GitHub bevestigde `master` als standaard en als enige branch. De echte school-AI blijft te testen vanaf de andere pc.
+
 ## Privéchat met de VIVES-spelhulp (2026-12-01)
 Goedgekeurd plan: maak een Node-terminalexperiment en integreer de VIVES Qwen-schooldienst in de bestaande chat via `/ai`. Houd gesprekken per speler bij, geef uitleg over Fabriek.io en sta gewone berekeningen toe. Geef bij duidelijk andere onderwerpen een korte vaste melding. De school-API-sleutel blijft in de omgeving van het serverproces.
 
