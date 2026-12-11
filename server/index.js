@@ -61,16 +61,21 @@ const SMELT = {
   iron_ingot: { output: 'steel_plate', n: 5, ms: 16000 },
 };
 const OVEN_TYPES = new Set(['oven', 'steel_furnace']);
-const INSERTERS = { inserter: { reach: 1, hold: INSERTER_HOLD }, inserter_long: { reach: 2, hold: 350 }, inserter_fast: { reach: 1, hold: 200 }, inserter_stack: { reach: 1, hold: 180, capacity: 4 } };
+const MINERS = new Set(['miner', 'burner_miner']);
+const BURNERS = new Set(['burner_miner', 'burner_inserter']);
+const BURNER_CHARGES = { coal: 10, wood: 5 };
+const INSERTERS = { burner_inserter: { reach: 1, hold: INSERTER_HOLD }, inserter: { reach: 1, hold: INSERTER_HOLD }, inserter_long: { reach: 2, hold: 350 }, inserter_fast: { reach: 1, hold: 200 }, inserter_stack: { reach: 1, hold: 180, capacity: 4 } };
 const ASSEMBLERS = new Set(['autocrafter', 'assembler2']);
 const FUEL_COST = { coal: 1, wood: 2 };
-const FUEL_SLOT = { oven: 1, steel_furnace: 1, boiler: 0, car: 0 };
+const FUEL_SLOT = { oven: 1, steel_furnace: 1, boiler: 0, car: 0, burner_miner: 1, burner_inserter: 0 };
 // hand-crafting (direct, zonder machine): materialen uit je inventaris -> resultaat.
 // Data-gedreven: meer recepten = één regel hieronder.
 const CRAFT_TIME = 1000;      // ms per craft-item
 const CRAFT_QUEUE_MAX = 50;  // max items per craft-queue
 // Ingrediënten en aantallen voor de overeenkomstige gebouwen uit de Factorio-basisgame.
 const BUILD_RECIPES = {
+  burner_miner: { inputs: { oven: 1, gear: 3, iron_ingot: 3 }, n: 1 },
+  burner_inserter: { inputs: { gear: 1, iron_ingot: 1 }, n: 1 },
   miner:       { inputs: { basic_chip: 3, gear: 5, iron_ingot: 10 }, n: 1 },
   chest:       { inputs: { wood: 2 }, n: 1 },
   inserter:    { inputs: { basic_chip: 1, gear: 1, iron_ingot: 1 }, n: 1 },
@@ -109,6 +114,7 @@ const ITEM_NAMES = {
   underground: 'underground belt', splitter: 'splitter', steel_furnace: 'steel furnace',
   ...Industry.names,
   ...Object.fromEntries(Object.entries(Industry.buildings).map(([id, { name }]) => [id, name])),
+  burner_miner: 'Burner miner', burner_inserter: 'Burner inserter',
   miner: 'miner', chest: 'kist', inserter: 'inserter', belt: 'loopband', oven: 'oven', autocrafter: 'autocrafter',
   pump: 'waterpomp', pipe: 'pijp', boiler: 'boiler', generator: 'stoomgenerator', pole: 'stroompaal',
 };
@@ -243,7 +249,7 @@ function bkey(x, y) { return x + ',' + y; }
 
 function footprint(type, x, y, rot = 0) {
   if (Industry.beltKind(type) === 'splitter') return [[x, y], [x + rot % 2, y + 1 - rot % 2]];
-  const size = Industry.buildings[type]?.size ?? (type === 'lab' ? 3 : (['miner', 'autocrafter', 'boiler', 'steel_furnace'].includes(type) ? 2 : 1));
+  const size = Industry.buildings[type]?.size ?? (type === 'lab' ? 3 : (MINERS.has(type) || ['autocrafter', 'boiler', 'steel_furnace'].includes(type) ? 2 : 1));
   if (size > 1) {
     const fp = [];
     for (let dy = 0; dy < size; dy++) for (let dx = 0; dx < size; dx++) fp.push([x + dx, y + dy]);
@@ -365,7 +371,7 @@ function canPlace(type, x, y, rot = 0) {
     }
   }
   if (type === 'pumpjack' && tileAt(x + 1, y + 1) !== T.OIL) return { ok: false, msg: 'centreer de pumpjack op een oliebron' };
-  if (type === 'miner' && bestPatchFor(footprint(type, x, y)) < 0) {
+  if (MINERS.has(type) && bestPatchFor(footprint(type, x, y)) < 0) {
     return { ok: false, msg: 'een miner moet op erts staan' };
   }
   return { ok: true };
@@ -375,8 +381,9 @@ function makeBuilding(type, x, y, rot) {
   const b = { id: nextBldId++, type, x, y, rot };
   if (type === 'car') Object.assign(b, { vx: x + .5, vy: y + .5, heading: rot * Math.PI / 2, fuel: 0, fuelId: null, burn: 0, driver: null });
   if (type === 'chest') b.storage = new Array(CHEST_SLOTS).fill(null);
-  if (type === 'miner') { b.store = null; b.patch = -1; b.progress = 0; b.active = false; }
+  if (MINERS.has(type)) { b.store = null; b.patch = -1; b.progress = 0; b.active = false; }
   if (INSERTERS[type]) { b.cool = 0; b.buf = null; }
+  if (BURNERS.has(type)) { b.fuel = 0; b.fuelId = null; b.charge = 0; }
   const beltKind = Industry.beltKind(type);
   if (beltKind === 'belt' || beltKind === 'underground') b.items = [];
   if (beltKind === 'underground') b.exit = false;
@@ -409,8 +416,9 @@ function bupdate(b) {
   const m = { t: 'bupdate', id: b.id };
   if (b.type === 'car') m.car = carState(b);
   if (b.type === 'chest') m.storage = b.storage;
-  if (b.type === 'miner') m.store = b.store;
+  if (MINERS.has(b.type)) m.store = b.store;
   if (INSERTERS[b.type]) m.buf = b.buf;
+  if (BURNERS.has(b.type)) m.burner = { fuel: b.fuel, fuelId: b.fuelId, charge: b.charge };
   if (OVEN_TYPES.has(b.type)) m.oven = { fuel: b.fuel, fuelId: b.fuelId, ore: b.ore, out: b.out };
   if (b.type === 'lab') m.science = b.science;
   if (FluidIndustry.types.has(b.type)) m.industry = FluidIndustry.state(b);
@@ -514,8 +522,9 @@ function briefBuilding(b) {
   const o = { id: b.id, type: b.type, x: b.x, y: b.y, rot: b.rot };
   if (b.type === 'car') o.car = carState(b);
   if (b.type === 'chest') o.storage = b.storage;
-  if (b.type === 'miner') { o.store = b.store; o.patch = b.patch; }
+  if (MINERS.has(b.type)) { o.store = b.store; o.patch = b.patch; }
   if (INSERTERS[b.type]) o.buf = b.buf;
+  if (BURNERS.has(b.type)) { o.fuel = b.fuel; o.fuelId = b.fuelId; o.charge = b.charge; }
   if (OVEN_TYPES.has(b.type)) { o.fuel = b.fuel; o.fuelId = b.fuelId; o.ore = b.ore; o.out = b.out; }
   if (b.type === 'lab') o.science = b.science;
   if (FluidIndustry.types.has(b.type)) o.industry = FluidIndustry.state(b);
@@ -701,7 +710,7 @@ wss.on('connection', (ws) => {
           removeItem(p, type, 1);
           sendInv(p);
         }
-        if (type === 'miner') b.patch = bestPatchFor(fp);
+        if (MINERS.has(type)) b.patch = bestPatchFor(fp);
         if (Industry.poles[type] || type === 'generator' || POWER_CONSUMERS.has(type)) {
           rebuildNets();
           // net-toewijzing kan voor elke machine veranderen -> sync generators + verbruikers
@@ -738,13 +747,14 @@ wss.on('connection', (ws) => {
         if (b.type === 'chest') {
           for (const s of b.storage) if (s) dropGround(s.id, s.n, b.x + 0.5, b.y + 0.5);
         }
-        if (b.type === 'miner' && b.store) dropGround(b.store.id, b.store.n, b.x + 0.5, b.y + 0.5);
+        if (MINERS.has(b.type) && b.store) dropGround(b.store.id, b.store.n, b.x + 0.5, b.y + 0.5);
         if (INSERTERS[b.type] && b.buf && !Industry.liquids[b.buf.res]) {
           dropGround(b.buf.res, b.buf.n, b.x + 0.5, b.y + 0.5);
         }
         for (const lane of beltLanes(b)) {
           for (const it of lane.items) dropGround(it.res, it.n, it.tunnel ? lane.x + 0.5 : it.x, it.tunnel ? lane.y + 0.5 : it.y);
         }
+        if (BURNERS.has(b.type) && b.fuel > 0) dropGround(fuelType(b), b.fuel, b.x + 0.5, b.y + 0.5);
         if (OVEN_TYPES.has(b.type)) {
           if (b.fuel > 0) dropGround(fuelType(b), b.fuel, b.x + 0.5, b.y + 0.5);
           if (b.ore) dropGround(b.ore.id, b.ore.n, b.x + 0.5, b.y + 0.5);
@@ -991,6 +1001,22 @@ function removeFuel(b, n) {
   if (b.fuel === 0) b.fuelId = null;
 }
 
+function loadBurnerFuel(b, id, n) {
+  const move = Math.min(STACK_MAX - b.fuel, n);
+  return move > 0 && addFuel(b, id, move) ? move : 0;
+}
+
+// Een lading staat voor één gewonnen erts of één volledige inserterbeweging.
+function spendBurnerCharge(b) {
+  if (!b.charge) {
+    if (!b.fuel) return false;
+    b.charge = BURNER_CHARGES[fuelType(b)];
+    removeFuel(b, 1);
+  }
+  b.charge--;
+  return true;
+}
+
 function addPack(lab, id, n) {
   const slot = lab.science.find((entry) => entry.id === id);
   if (!slot) return 0;
@@ -1050,7 +1076,7 @@ function grabFrom(p, src, slot) {
     } else {
       b.storage[slot] = inv.cursor; inv.cursor = s;
     }
-  } else if (b.type === 'miner') {
+  } else if (MINERS.has(b.type)) {
     const s = b.store;
     if (!s) {
       if (inv.cursor) dropTo(p, { kind: 'm', id: b.id }, 0);
@@ -1126,6 +1152,15 @@ function dropTo(p, dst, slot) {
     return;
   }
   if (slot === FUEL_SLOT[b.type]) {
+    if (BURNERS.has(b.type)) {
+      const move = loadBurnerFuel(b, inv.cursor.id, inv.cursor.n);
+      if (move) {
+        inv.cursor.n -= move;
+        if (!inv.cursor.n) inv.cursor = null;
+        bupdate(b);
+      }
+      return;
+    }
     if (addFuel(b, inv.cursor.id, inv.cursor.n)) {
       inv.cursor = null;
       bupdate(b);
@@ -1144,7 +1179,7 @@ function dropTo(p, dst, slot) {
     } else {
       b.storage[slot] = inv.cursor; inv.cursor = s;
     }
-  } else if (b.type === 'miner') {
+  } else if (MINERS.has(b.type)) {
     if (slot !== 0) return;
     if (!b.store) {
       const n = Math.min(MINER_CAP, inv.cursor.n);
@@ -1226,7 +1261,12 @@ function tickPower(dt) {
 }
 
 function tickMiner(b, dt) {
-  if (!b.powered) { b.active = false; b.progress = 0; return; } // geen stroom: mineert niet
+  const burner = BURNERS.has(b.type);
+  if (burner ? !b.fuel && !b.charge : !b.powered) {
+    b.active = false;
+    if (!burner) b.progress = 0;
+    return;
+  }
   if (b.patch < 0 || patchTotal[b.patch] <= 0) { b.active = false; return; }
   const patch = patches[b.patch];
   // vol of andere soort in buffer -> pauze
@@ -1238,11 +1278,11 @@ function tickMiner(b, dt) {
   b.active = true;
   b.progress += MINE_SPEED * dt;
   let got = 0;
-  while (b.progress >= 1 && patchTotal[b.patch] > 0) {
+  while (b.progress >= 1 && patchTotal[b.patch] > 0 && (b.store?.n || 0) < MINER_CAP) {
+    if (burner && !spendBurnerCharge(b)) break;
     b.progress -= 1;
     patchTotal[b.patch] -= 1;
     if (!b.store) b.store = { id: patch.res, n: 0 };
-    if (b.store.n >= MINER_CAP) break;
     b.store.n += 1;
     got++;
   }
@@ -1317,7 +1357,8 @@ function carState(car) {
 }
 
 function tickInserter(b, dt) {
-  if (!b.powered) return; // geen stroom: arm bevriest waar-ie staat
+  const burner = BURNERS.has(b.type);
+  if (!burner && !b.powered) return; // zonder stroom bevriest de elektrische arm
   b.cool -= dt * 1000;
   if (b.cool > 0) return;
   const [gx, gy] = DIRS[b.rot];                 // kopkant: hier pakt hij
@@ -1334,7 +1375,7 @@ function tickInserter(b, dt) {
     if (lane) {
       source = lane.items.reduce((front, item) => !item.tunnel && (!front || item.u > front.u) ? item : front, null);
       clear = () => lane.items.splice(lane.items.indexOf(source), 1);
-    } else if (gb?.type === 'miner') {
+    } else if (gb && MINERS.has(gb.type)) {
       source = gb.store;
       clear = () => { gb.store = null; };
     } else if (gb?.type === 'chest') {
@@ -1350,6 +1391,7 @@ function tickInserter(b, dt) {
     }
     const id = source && (source.id || source.res);
     if (!source?.n || Industry.liquids[id]) { b.cool = 80; return; }
+    if (burner && !spendBurnerCharge(b)) { b.cool = 80; return; }
     const bonus = research.completed.has('inserter_capacity') ? 1 : 0;
     const n = Math.min(source.n, (INSERTERS[b.type].capacity || 1) + bonus);
     b.buf = { res: id, n, u: 0 };
@@ -1383,7 +1425,15 @@ function tickInserter(b, dt) {
         bupdate(pb);
         placed = true;
       }
-    } else if (pb.type === 'miner') {
+    } else if (BURNERS.has(pb.type)) {
+      const move = loadBurnerFuel(pb, b.buf.res, b.buf.n);
+      if (move) {
+        b.buf.n -= move;
+        if (!b.buf.n) b.buf = null;
+        bupdate(pb);
+        placed = true;
+      }
+    } else if (MINERS.has(pb.type)) {
       if (!pb.store || pb.store.id === b.buf.res) {
         const space = MINER_CAP - (pb.store ? pb.store.n : 0);
         const move = Math.min(space, b.buf.n);
@@ -1728,6 +1778,11 @@ function tickBeltLane(machine, b, dt) {
       if (feedBelt(nb, nx, ny, it, b.rot)) remove();
       continue;
     }
+    if (nb && BURNERS.has(nb.type)) {
+      const move = loadBurnerFuel(nb, it.res, it.n);
+      if (move) { bupdate(nb); finishTransfer(move); }
+      continue;
+    }
     if (nb && (OVEN_TYPES.has(nb.type) || nb.type === 'boiler') && addFuel(nb, it.res, it.n)) {
       bupdate(nb);
       remove();
@@ -1861,7 +1916,7 @@ function tick() {
   // --- machines
   tickPower(dt); // eerst energie verbruiken, daarna machine-ticks (die checken b.powered)
   for (const b of buildings.values()) {
-    if (b.type === 'miner') tickMiner(b, dt);
+    if (MINERS.has(b.type)) tickMiner(b, dt);
     else if (INSERTERS[b.type]) tickInserter(b, dt);
     else if (OVEN_TYPES.has(b.type)) tickOven(b, dt);
     else if (ASSEMBLERS.has(b.type)) tickAutocrafter(b, dt);

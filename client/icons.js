@@ -254,6 +254,11 @@ const ItemIcons = (() => {
         panel(25, 31, 9, 9, brass[0], brass[2]);
         line([[29, 35], [29, 37]], '#342f27', 1.5);
         break;
+      case 'burner_inserter':
+        arm(copper, false);
+        panel(9, 40, 13, 10, '#583530', '#29221e', 2);
+        line([[12, 45], [19, 45]], '#ef9e50', 2);
+        break;
       case 'inserter': arm(brass, false); break;
       case 'inserter_long': arm(['#f19d76', '#b95949', '#692f2d'], true); break;
       case 'inserter_fast': arm(['#acd4eb', '#4886b5', '#284868'], false); break;
@@ -277,6 +282,7 @@ const ItemIcons = (() => {
         break;
       case 'oven': furnace(['#b9a082', '#86614e', '#533a34'], false); break;
       case 'steel_furnace': furnace(steel, true); break;
+      case 'burner_miner':
       case 'miner':
         box(7, 43, 45, 9, 6, gunmetal);
         box(11, 18, 38, 10, 18, brass);
@@ -284,6 +290,10 @@ const ItemIcons = (() => {
         drum(31, 26, 16, 15, steel);
         polygon([[24, 42], [39, 42], [34, 53], [30, 56]], gradient(42, 56, steel[0], steel[2]));
         line([[26, 44], [36, 46], [28, 49], [33, 51]], '#2b3c45', 2);
+        if (id === 'burner_miner') {
+          box(34, 30, 20, 7, 18, copper);
+          panel(38, 40, 11, 6, '#ef9851', '#503330', 2);
+        }
         break;
       case 'autocrafter':
         box(9, 41, 43, 8, 8, gunmetal);

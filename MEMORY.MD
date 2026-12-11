@@ -1,5 +1,11 @@
 # Fabriek.io — werknotities
 
+## Burner miner en burner inserter (2026-12-11)
+Goedgekeurd plan. Voeg vanaf de start craftbare varianten toe volgens de bestaande miner en inserter. Gebruik hout en kool zonder aansluiting op het stroomnet. Ondersteun handmatig vullen, banden en inserters en test verbruik en hervatten.
+
+- De burner miner gebruikt het 2×2-ertsvoetprint en de uitvoerbuffer van de miner. De burner inserter gebruikt het bereik en de snelheid van de gewone inserter. Beide zijn direct craftbaar. Eén hout geeft vijf werkbeurten en één kool tien. Een inserter verbruikt bij oppakken en kan daarna een geblokkeerde afgifte opnieuw proberen op dezelfde lading. Het brandstofslot accepteert maximaal 100 stuks van één soort tegelijk. Onverbrande brandstof komt vrij bij sloop.
+- Gecontroleerd met de productiecode: stilstand zonder brandstof, hout en kool, hervatten, handmatig vullen en terugpakken, aanvoer per band en inserter, volle buffer en geblokkeerde uitvoer. De echte server levert beide recepten zonder onderzoeksvereiste. De bestaande multiplayer-smoketest, JavaScript-syntaxis en `git diff --check` slagen. De machinepanelen zijn niet visueel in een browser gecontroleerd.
+
 ## README (2026-12-01)
 Goedgekeurd plan: documenteer in de README de spelinfo, de bestandsindeling en de startstappen.
 

@@ -114,13 +114,17 @@ const BUILD_DEFS = {
   splitter: { name: 'Splitter', size: 2 },
   steel_furnace: { name: 'Steel furnace', size: 2 },
   ...Industry.buildings,
+  burner_miner: { name: 'Burner miner', size: 2 },
+  burner_inserter: { name: 'Burner inserter', size: 1 },
 };
 Object.assign(ITEMS, BUILD_DEFS, Object.fromEntries(Object.entries(Industry.names).map(([id, name]) => [id, { name }])));
 for (const id of Object.keys(BUILD_DEFS)) RES[id] = { code: null, color: '#91a5b7', dark: '#344959' };
 const ASSEMBLERS = new Set(['autocrafter', 'assembler2']);
 const PROCESSORS = new Set(['oil_refinery', 'chemical_plant']);
 const OVENS = new Set(['oven', 'steel_furnace']);
-const INSERTERS = { inserter: { len: .50, swing: .10, color: '#7a8896' }, inserter_long: { len: 1.40, swing: .14, color: '#ba5d53' }, inserter_fast: { len: .50, swing: .24, color: '#5a9ed6' }, inserter_stack: { len: .55, swing: .25, color: '#83ae60' } };
+const MINERS = new Set(['miner', 'burner_miner']);
+const BURNERS = new Set(['burner_miner', 'burner_inserter']);
+const INSERTERS = { burner_inserter: { len: .50, swing: .10, color: '#b67b50' }, inserter: { len: .50, swing: .10, color: '#7a8896' }, inserter_long: { len: 1.40, swing: .14, color: '#ba5d53' }, inserter_fast: { len: .50, swing: .24, color: '#5a9ed6' }, inserter_stack: { len: .55, swing: .25, color: '#83ae60' } };
 const slotRegistry = new WeakMap(); // slot-element -> {kind, id, slot}
 let fps = 0, fpsAcc = 0, fpsN = 0;
 
@@ -380,7 +384,7 @@ function placeValid(type, x, y, rot = 0) {
   }
   if (type === 'pumpjack' && world.tiles[(y + 1) * world.w + x + 1] !== T_OIL) return false;
   // miner moet op erts staan
-  if (type === 'miner') {
+  if (MINERS.has(type)) {
     let onOre = false;
     for (const [fx, fy] of footprint(type, x, y, rot)) {
       if (world.tiles[fy * world.w + fx] > T_WATER && world.tiles[fy * world.w + fx] < T_TREE) onOre = true;
@@ -397,7 +401,7 @@ function buildingAtTile(tx, ty) {
 
 // ---------------- machines: render
 // Machines die stroom verbruiken (spiegel van server POWER_CONSUMERS; geen pomp!) — zonder stroom flitst er een ⚡
-const POWER_CONSUMERS = new Set(['miner', ...Object.keys(INSERTERS), ...ASSEMBLERS, 'lab', ...Object.keys(Industry.buildings).filter((id) => Industry.buildings[id].power)]);
+const POWER_CONSUMERS = new Set(['miner', ...Object.keys(INSERTERS).filter((type) => !BURNERS.has(type)), ...ASSEMBLERS, 'lab', ...Object.keys(Industry.buildings).filter((id) => Industry.buildings[id].power)]);
 
 // Flitsend ⚡-badge op machines zonder stroom (geen net of leeg net)
 function hasBurnableFuel(b) {
@@ -405,7 +409,8 @@ function hasBurnableFuel(b) {
 }
 
 function drawPowerWarning(b, cx, cy, ts, t) {
-  const ok = b.net != null && (netEnergy[b.net] || 0) > 0;
+  const burner = BURNERS.has(b.type);
+  const ok = burner ? b.fuel || b.charge || b.buf : b.net != null && (netEnergy[b.net] || 0) > 0;
   if (ok) return;
   let minx = 99, miny = 99, maxx = -99, maxy = -99;
   for (const [fx, fy] of footprint(b.type, b.x, b.y, b.rot)) {
@@ -419,7 +424,7 @@ function drawPowerWarning(b, cx, cy, ts, t) {
   ctx.globalAlpha = blink;
   ctx.fillStyle = 'rgba(150, 30, 30, 0.75)';
   ctx.beginPath(); ctx.arc(px, py - ts * 0.75, ts * 0.34, 0, 7); ctx.fill();
-  ItemIcons.draw(ctx, 'power', px, py - ts * 0.75, Math.max(12, ts * 0.52));
+  ItemIcons.draw(ctx, burner ? 'heat' : 'power', px, py - ts * 0.75, Math.max(12, ts * 0.52));
   ctx.restore();
 }
 
@@ -529,11 +534,11 @@ function drawIndustry(b, cx, cy, ts, t, valid) {
 function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
   const { x, y, type, rot } = b;
   const kind = Industry.beltKind(type);
-  if (type === 'miner') {
+  if (MINERS.has(type)) {
     const sx = (x + 1 - cx) * ts + innerWidth / 2;
     const sy = (y + 1 - cy) * ts + innerHeight / 2;
     ctx.globalAlpha = ghost ? .6 : 1;
-    WorldArt.staticMachine(ctx, type, sx, sy, ts * 2, ts * 2, valid, 'iron', 1.13);
+    WorldArt.staticMachine(ctx, type, sx, sy, ts * 2, ts * 2, valid, type === 'burner_miner' ? 'copper' : 'iron', 1.13);
     ctx.globalAlpha = 1;
     if (!ghost) drawPowerWarning(b, cx, cy, ts, t);
     return;
@@ -545,7 +550,7 @@ function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
     WorldArt.staticMachine(ctx, type, sx, sy, ts, ts, valid, 'wood', 1.17);
   } else if (INSERTERS[type]) {
     const arm = INSERTERS[type];
-    WorldArt.chassis(ctx, sx - ts * .41, sy - ts * .41, ts * .82, ts * .82, 'iron', valid);
+    WorldArt.chassis(ctx, sx - ts * .41, sy - ts * .41, ts * .82, ts * .82, type === 'burner_inserter' ? 'copper' : 'iron', valid);
     ctx.fillStyle = valid ? arm.color : '#8a5050';
     ctx.beginPath(); ctx.arc(sx, sy, ts * 0.26, 0, 7); ctx.fill();
     ctx.fillStyle = valid ? '#4a5560' : '#5a3030';
@@ -859,7 +864,7 @@ function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
   } else if (Industry.buildings[type]) {
     drawIndustry(b, cx, cy, ts, t, valid);
   }
-  if (POWER_CONSUMERS.has(type) && !ghost) drawPowerWarning(b, cx, cy, ts, t); // 1x1 (inserter)
+  if ((POWER_CONSUMERS.has(type) || BURNERS.has(type)) && !ghost) drawPowerWarning(b, cx, cy, ts, t); // 1x1 (inserter)
   ctx.globalAlpha = 1;
 }
 
@@ -942,6 +947,7 @@ function updateBuilding(m) {
     if (m.buf) b._lastRes = m.buf.res; // onthoud laatste res voor animatie
     b.buf = m.buf;
   }
+  if (m.burner) Object.assign(b, m.burner);
   if (m.oven) { b.fuel = m.oven.fuel; b.fuelId = m.oven.fuelId; b.ore = m.oven.ore; b.out = m.oven.out; }
   if (m.ac) b.ac = m.ac;
   if (m.boiler) { b.fuel = m.boiler.fuel; b.fuelId = m.boiler.fuelId; b.water = m.boiler.water; b.out = m.boiler.out; b.prog = m.boiler.prog; }
@@ -1051,7 +1057,7 @@ canvas.addEventListener('mousedown', (e) => {
   }
 
   const b = buildingAtTile(tx, ty);
-  const isMachine = b && (b.type === 'chest' || b.type === 'miner' || OVENS.has(b.type) || b.type === 'lab' || ASSEMBLERS.has(b.type) || b.type === 'boiler' || b.type === 'generator' || Industry.poles[b.type] || b.type === 'pump' || b.industry || b.type === 'car');
+  const isMachine = b && (b.type === 'chest' || MINERS.has(b.type) || b.type === 'burner_inserter' || OVENS.has(b.type) || b.type === 'lab' || ASSEMBLERS.has(b.type) || b.type === 'boiler' || b.type === 'generator' || Industry.poles[b.type] || b.type === 'pump' || b.industry || b.type === 'car');
 
   // paneel open + klik buiten op een machine = sluiten
   if (openPanel && !isMachine) { closePanel(); return; }
@@ -1835,12 +1841,14 @@ function openBuilding(b) {
   acRecipeEls.clear();
   if (ASSEMBLERS.has(b.type) || PROCESSORS.has(b.type)) buildAcRecipeRow(b);
   const labels = OVENS.has(b.type) ? ['⬇ Grondstof', '⬇ Brandstof', '⬆ Product']
+    : b.type === 'burner_miner' ? ['Product', 'Brandstof']
+    : b.type === 'burner_inserter' ? ['Brandstof']
     : b.type === 'lab' ? ['Rode science', 'Groene science']
     : b.type === 'boiler' || b.type === 'car' ? ['Brandstof']
     : ASSEMBLERS.has(b.type) ? acSlotLabels(b) : null;
   buildPanelSlots(b.type === 'chest' ? 16
     : OVENS.has(b.type) ? 3
-    : b.type === 'lab' ? 2
+    : b.type === 'lab' || b.type === 'burner_miner' ? 2
     : b.type === 'boiler' ? 1
     : b.type === 'generator' ? 0
     : ASSEMBLERS.has(b.type) ? acSlotCount(b)
@@ -1925,7 +1933,10 @@ function renderPanel() {
     acPanelRecipe = b.ac?.recipe ?? null;
     for (const ps of panelSlots) slotRegistry.set(ps.el, { kind: 'm', id: b.id, slot: ps.slotIdx });
   }
+  const fuel = b.fuel > 0 ? { id: b.fuelId || 'coal', n: b.fuel } : null;
   const slots = b.type === 'chest' ? (b.storage || []) :
+    b.type === 'burner_miner' ? [b.store, fuel] :
+    b.type === 'burner_inserter' ? [fuel] :
     OVENS.has(b.type) ? [
       b.ore || null,
       b.fuel > 0 ? { id: b.fuelId || 'coal', n: b.fuel } : null,
@@ -1974,6 +1985,10 @@ function renderPanel() {
           ? active.name : 'Wacht op science packs';
     } else if (b.industry || b.type === 'car') {
       legendEl.textContent = industryStatus(b);
+    } else if (BURNERS.has(b.type)) {
+      legendEl.textContent = b.fuel || b.charge
+        ? 'Brandstof: hout of kool' + (b.charge ? ` · ${b.charge} beurten op huidige lading` : '')
+        : 'Brandstof nodig · voeg hout of kool toe';
     } else if (POWER_CONSUMERS.has(b.type)) {
       legendEl.textContent = b.net == null
         ? 'Geen stroom · buiten bereik van een paal'
