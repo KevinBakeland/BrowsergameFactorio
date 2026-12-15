@@ -80,7 +80,7 @@ let selfMine = null;         // lokale spiegel van mijn mining-status
 let keys = {};
 let mouse = { x: 0, y: 0, tileX: -1, tileY: -1 };
 const dropped = new Map(); // id -> {id,res,n,x,y} items op de grond
-let dragging = false;      // slepen van een stapel uit de inventaris
+let dragging = null;       // {origin}: slot waar een stapel net is opgepakt
 let tilePatch = null;      // tileIndex -> patchId (-1)
 let patchUnits = null;     // patchId -> {left,max}
 let lastT = performance.now();
@@ -429,19 +429,20 @@ function drawPowerWarning(b, cx, cy, ts, t) {
   const burner = BURNERS.has(b.type);
   const ok = burner ? b.fuel || b.charge || b.buf : b.net != null && (netEnergy[b.net] || 0) > 0;
   if (ok) return;
-  let minx = 99, miny = 99, maxx = -99, maxy = -99;
-  for (const [fx, fy] of footprint(b.type, b.x, b.y, b.rot)) {
-    minx = Math.min(minx, fx); maxx = Math.max(maxx, fx);
-    miny = Math.min(miny, fy); maxy = Math.max(maxy, fy);
+  let left = b.x, right = b.x, top = b.y;
+  for (const [x, y] of footprint(b.type, b.x, b.y, b.rot)) {
+    left = Math.min(left, x);
+    right = Math.max(right, x);
+    top = Math.min(top, y);
   }
-  const px = (minx + (maxx - minx + 1) / 2 - cx) * ts + innerWidth / 2;
-  const py = (miny + (maxy - miny + 1) / 2 - cy) * ts + innerHeight / 2;
+  const px = ((left + right + 1) / 2 - cx) * ts + innerWidth / 2;
+  const py = (top + 0.18 - cy) * ts + innerHeight / 2;
   const blink = 0.25 + 0.75 * Math.abs(Math.sin(t * 5));
   ctx.save();
   ctx.globalAlpha = blink;
   ctx.fillStyle = 'rgba(150, 30, 30, 0.75)';
-  ctx.beginPath(); ctx.arc(px, py - ts * 0.75, ts * 0.34, 0, 7); ctx.fill();
-  ItemIcons.draw(ctx, burner ? 'heat' : 'power', px, py - ts * 0.75, Math.max(12, ts * 0.52));
+  ctx.beginPath(); ctx.arc(px, py, ts * 0.34, 0, 7); ctx.fill();
+  ItemIcons.draw(ctx, burner ? 'heat' : 'power', px, py, Math.max(12, ts * 0.52));
   ctx.restore();
 }
 
@@ -556,6 +557,17 @@ function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
     const sy = (y + 1 - cy) * ts + innerHeight / 2;
     ctx.globalAlpha = ghost ? .6 : 1;
     WorldArt.staticMachine(ctx, type, sx, sy, ts * 2, ts * 2, valid, type === 'burner_miner' ? 'copper' : 'iron', 1.13);
+    if (!ghost && b.active) {
+      for (let i = 0; i < 4; i++) {
+        const phase = (t * 2.4 + i * .25) % 1;
+        const direction = i % 2 === 0 ? -1 : 1;
+        ctx.fillStyle = `rgba(221,193,142,${.76 * (1 - phase)})`;
+        ctx.beginPath();
+        ctx.arc(sx + direction * ts * (.08 + phase * .55), sy + ts * (.57 - phase * .29),
+          ts * (.052 + phase * .054), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
     ctx.globalAlpha = 1;
     if (!ghost) drawPowerWarning(b, cx, cy, ts, t);
     return;
@@ -830,7 +842,7 @@ function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
     const sy = (y + size / 2 - cy) * ts + innerHeight / 2;
     const tile = ts * size;
     WorldArt.staticMachine(ctx, type, sx, sy, tile, tile, valid, type === 'steel_furnace' ? 'steel' : 'brick', 1.10);
-    const firing = Boolean(b.ore && hasBurnableFuel(b));
+    const firing = !ghost && b.active;
     const flameX = sx + tile * .025, flameY = sy + tile * .105;
     if (firing) {
       const glow = .38 + .20 * Math.sin(t * 6 + b.id);
@@ -839,6 +851,14 @@ function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
       light.addColorStop(1, '#f0803600');
       ctx.fillStyle = light;
       ctx.fillRect(flameX - tile * .34, flameY - tile * .34, tile * .68, tile * .68);
+      for (let i = 0; i < 3; i++) {
+        const phase = (t * 2.8 + i / 3) % 1;
+        const sparkX = flameX + tile * (.11 * (i - 1) + .022 * Math.sin(t * 9 + i));
+        ctx.fillStyle = `rgba(255,215,121,${1 - phase})`;
+        ctx.beginPath();
+        ctx.arc(sparkX, flameY + tile * (.07 - phase * .19), tile * .028, 0, Math.PI * 2);
+        ctx.fill();
+      }
     } else {
       ctx.fillStyle = '#382321a0';
       ctx.beginPath(); ctx.ellipse(flameX, flameY, tile * .15, tile * .115, 0, 0, 7); ctx.fill();
@@ -852,7 +872,7 @@ function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
     const w = ts * size;
     ctx.globalAlpha = ghost ? 0.55 : 1;
     const hasRecipe = !!(b.ac && b.ac.recipe);
-    const busy = !!(b.ac && b.ac.prog > 0);
+    const busy = !ghost && b.active;
     WorldArt.staticMachine(ctx, type, sx, sy, w, w, valid, 'teal', 1.07);
     const gearY = sy + ts * .02;
     ctx.save();
@@ -961,6 +981,7 @@ function updateBuilding(m) {
   if (m.storage) b.storage = m.storage;
   if (m.science) b.science = m.science;
   if ('store' in m) b.store = m.store;
+  if ('active' in m) b.active = m.active;
   // buf kan null zijn (item geplaatst) — update altijd wanneer het veld present is
   if ('buf' in m) {
     if (m.buf) b._lastRes = m.buf.res; // onthoud laatste res voor animatie
@@ -1048,7 +1069,7 @@ addEventListener('keydown', (e) => {
 addEventListener('keyup', (e) => { keys[e.code] = false; });
 addEventListener('blur', () => {
   for (const code of Object.keys(keys)) keys[code] = false;
-  dragging = false;
+  dragging = null;
   if (joined) sendInput();
 });
 
@@ -1063,6 +1084,7 @@ canvas.addEventListener('mousedown', (e) => {
   // rechtermuisknop: sloop / annuleer
   if (e.button === 2) {
     if (placing) { placing = null; updateHotbar(); return; }
+    if (self?.inv?.cursor) { send({ t: 'dropworld', single: true }); return; }
     const b = buildingAtTile(tx, ty);
     if (b) send({ t: 'demolish', x: tx, y: ty });
     return;
@@ -1224,6 +1246,24 @@ const slotItemEls = [];
 const slotCountEls = [];
 let cursorItemEl = null;
 
+function handleSlotMouseDown(event, element, target) {
+  event.preventDefault();
+  event.stopPropagation();
+  const holding = Boolean(self?.inv?.cursor);
+  if (event.button === 0) {
+    dragging = { origin: holding ? null : element };
+    if (!holding) send({ t: 'grab', slot: target.slot, src: target });
+  } else if (event.button === 2) {
+    const item = target.kind === 'inv' && self?.inv?.slots[target.slot];
+    if (!holding && !event.shiftKey && item && BUILD_DEFS[item.id]) {
+      invCraftEl.hidden = true;
+      selectPlacing(item.id);
+      return;
+    }
+    send({ t: 'rightslot', slot: target.slot, target });
+  }
+}
+
 function resizeInventory(count) {
   while (slotEls.length > count) {
     slotEls.pop().remove();
@@ -1233,21 +1273,10 @@ function resizeInventory(count) {
     const slot = document.createElement('div');
     slot.className = 'slot';
     slot.innerHTML = '<div class="slot-item"></div><span class="slot-count"></span>';
-    slot.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.button === 0) {
-        send({ t: 'grab', slot: i });
-        dragging = true;
-      }
-    });
-    slot.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      const item = self?.inv?.slots[i];
-      if (!item || !BUILD_DEFS[item.id]) return;
-      invCraftEl.hidden = true;
-      selectPlacing(item.id);
-    });
+    const target = { kind: 'inv', slot: i };
+    slotRegistry.set(slot, target);
+    slot.addEventListener('mousedown', (e) => handleSlotMouseDown(e, slot, target));
+    slot.addEventListener('contextmenu', (e) => e.preventDefault());
     invEl.appendChild(slot);
     slotEls.push(slot);
     slotItemEls.push(slot.querySelector('.slot-item'));
@@ -1271,17 +1300,14 @@ function buildInventory() {
   });
   // loslaten tijdens slepen: op een slot = plaatsen, buiten de inventaris = droppen
   addEventListener('mouseup', (e) => {
-    if (!dragging) return;
-    dragging = false;
-    if (e.button !== 0) return;
+    if (!dragging || e.button !== 0) return;
+    const { origin } = dragging;
+    dragging = null;
     const el = document.elementFromPoint(e.clientX, e.clientY);
     const slotEl = el && el.closest ? el.closest('.slot') : null;
     if (slotEl) {
-      // machine-slot? dan naar de machine
-      const reg = slotRegistry.get(slotEl);
-      if (reg) { send({ t: 'dropslot', slot: reg.slot, dst: reg }); return; }
-      const idx = slotEls.indexOf(slotEl);
-      if (idx >= 0) send({ t: 'dropslot', slot: idx });
+      const target = slotRegistry.get(slotEl);
+      if (target && slotEl !== origin) send({ t: 'dropslot', slot: target.slot, dst: target });
       return;
     }
     const invPanel = invCraftEl;
@@ -1527,25 +1553,7 @@ function draw() {
   const t = now / 1000;
   const ox = innerWidth / 2 - cx * ts;
   const oy = innerHeight / 2 - cy * ts;
-  if (ts <= TILE * 1.25) {
-    WorldArt.cachedTerrain(ctx, world, x0, y0, x1, y1, ox, oy, ts, t, drawTree);
-  } else {
-    for (let y = y0; y < y1; y++) {
-      for (let x = x0; x < x1; x++) {
-        WorldArt.terrain(ctx, world, x, y, ox + x * ts, oy + y * ts, ts, t);
-      }
-    }
-
-    // Teken de kruinen na de ondergrond zodat ze over tegelranden heen vallen.
-    for (let y = y0; y < y1; y++) {
-      for (let x = x0; x < x1; x++) {
-        const idx = y * world.w + x;
-        if (world.tiles[idx] === T_TREE) {
-          drawTree(ctx, ox + (x + .5) * ts, oy + (y + .5) * ts, ts, idx, world.amount[idx]);
-        }
-      }
-    }
-  }
+  WorldArt.cachedTerrain(ctx, world, x0, y0, x1, y1, ox, oy, ts, t, drawTree);
 
   // mijn doel: ring
   if (selfMine && world.amount[selfMine.y * world.w + selfMine.x] > 0) {
@@ -1769,13 +1777,8 @@ function buildPanelSlots(n, labels) {
     slot.className = 'slot mslot';
     slot.innerHTML = '<div class="slot-item"></div><span class="slot-count"></span>';
     slot.addEventListener('mousedown', (e) => {
-      e.preventDefault(); e.stopPropagation();
-      if (e.button !== 0 || !openPanel) return;
-      const b = buildingsById.get(openPanel.id);
-      if (!b) return;
-      // uit machine pakken
-      send({ t: 'grab', slot: i, src: { kind: 'm', id: b.id } });
-      dragging = true;
+      const target = slotRegistry.get(slot);
+      if (target) handleSlotMouseDown(e, slot, target);
     });
     slot.addEventListener('contextmenu', (e) => e.preventDefault());
     if (labels && labels.length) {

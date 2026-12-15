@@ -8,13 +8,15 @@ Loop met WASD of de pijltjestoetsen. Scroll boven de kaart om in of uit te zoome
 
 Open de inventaris met I en het craftmenu met C. Rechtsklik op een gebouw in je inventaris om het te plaatsen. Draai het met R en plaats het met een linksklik. Wissel bij een ondergrondse band met F tussen ingang en uitgang. Annuleer plaatsen met een rechtsklik of Esc. Klik op een gebouw om het machinepaneel te openen.
 
+Linksklik op een slot om de stapel op te pakken of neer te leggen. Je kunt ook naar een ander slot slepen. Rechtsklik met een lege cursor om de helft op te pakken, naar boven afgerond. Gebruik Shift+rechtsklik om een stapel gebouwen in je inventaris te splitsen. Houd je een stapel vast, dan legt rechtsklik één item in het aangeklikte slot of op de grond bij je speler.
+
 ## Slopen en oprapen
 
 Rechtsklik op een geplaatst gebouw of een lege auto om het te slopen. Een uit inventaris geplaatst gebouw valt als item op de grond. Loop dichtbij en klik links om het op te rapen. Inhoud en brandstof kunnen apart vallen. Stap met E in of uit een auto. Een bezette auto kan pas na uitstappen gesloopt worden.
 
 ## Erts, hout en rotsen winnen
 
-Klik op een grondstof, boom of rots in je buurt en sta stil. Een gewone ertstegel bevat 200 eenheden. Een boom geeft vier hout. Losse rotsblokken blokkeren lopen en bouwen tot ze gebroken zijn. Kleine rotsen geven vier tot acht steen, grote rotsen van twee bij twee geven zestien tot achtentwintig steen. De laatste slag geeft kool, ijzererts of kopererts als bonus.
+Klik op een grondstof, boom of rots en sta stil. Je kunt mijnen vanaf maximaal twee tegels van het midden van een tegel in het veld. Een gewone ertstegel bevat 200 eenheden. Een boom geeft vier hout. Losse rotsblokken blokkeren lopen en bouwen tot ze gebroken zijn. Kleine rotsen geven vier tot acht steen, grote rotsen van twee bij twee geven zestien tot achtentwintig steen. De laatste slag geeft kool, ijzererts of kopererts als bonus.
 
 ## Struiken en lang gras
 

@@ -90,7 +90,7 @@ browser onthouden, in `localStorage` onder `fabriek_binds`).
 | `W A S D`          | Bewegen (ook met pijltjes)                         |
 | `R`                | Draaien (bij het plaatsen van een machine)         |
 | Linkermuisklik     | Bouwen / interactief klikken (erts = minen, boom = kappen) |
-| Rechtermuisklik    | Machine plaatsen / annuleren                       |
+| Rechtermuisklik    | Een stapel halveren of één item neerleggen. Op een inventarisgebouw met lege cursor start je bouwen. |
 | `I`                | Inventaris openen                                  |
 | `C`                | Craft-menu openen                                  |
 | `T`                | Onderzoek (research)                               |
@@ -98,6 +98,8 @@ browser onthouden, in `localStorage` onder `fabriek_binds`).
 | `E`                | Auto in-/uitstappen                                |
 | `Y`                | Chat openen                                        |
 | `1..0 Q L Z X B V` | Hotbar-slots (machines selecteren, 17 slots)       |
+
+Shift+rechtsklik op een gebouw in je inventaris om die stapel te splitsen. Met de linkermuisknop kun je een hele stapel oppakken, neerleggen of slepen.
 
 ### Chat
 
@@ -116,7 +118,7 @@ Met een geladen school-API-sleutel kun je de tooluitvoering ook in de terminal v
 ## 4. Wat er in het spel kan
 
 - **Wereld:** 240×180 tegels, deterministisch gegenereerd uit een zaad.
-- **Startinventaris:** één Burner Miner, één oven en één gewone elektrische inserter.
+- **Startinventaris:** één Burner Miner, één oven en één Burner Inserter.
   Tegeltypes: gras, water, kolenerts, ijzererts, kopererts, steen, bomen, olie, rotsblokken en kliffen.
 - **Begroeiing:** struiken en lang gras zijn decoratief. Bij het plaatsen van een gebouw verdwijnt de begroeiing onder het hele oppervlak.
 - **Obstakels:** rotsblokken en kliffen blokkeren lopen, rijden en bouwen. Breek rotsblokken met een linksklik voor steen en een ertsbonus. Grote rotsen nemen 2×2 tegels in en leveren meer grondstoffen op. De kaart heeft ongeveer tien klifformaties. Twee grotere hoefijzervormige kliffen hebben een ingang naar een open binnenruimte.

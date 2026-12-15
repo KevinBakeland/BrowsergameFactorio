@@ -1,5 +1,44 @@
 # Fabriek.io — werknotities
 
+## Publicatie van gameplayverbeteringen (2026-12-15)
+Plan op verzoek. Publiceer de kistfix, waarschuwingen, startinserter, animaties, stapelbediening, zoomfix en mijnbereik samen op origin/master.
+De multiplayer-, kist-, autocrafter-, pijp-, stroom- en spelhulptests slagen. De tickmeting op wereldzaad 1337 gaf 20 positie-updates per seconde. Syntaxis en controle op sleutels in publicatiebestanden slagen. De echte VIVES-dienst is bij deze publicatie niet gebruikt.
+
+
+## Mijnbereik (2026-12-15)
+Plan op verzoek. Vergroot het mijnbereik van 1,6 naar 2 tegels en controleer de afstand op een echte testserver.
+De nieuwe afstand geldt voor erts, hout en rotsen. Oprapen behoudt de eerdere afstand via een eigen constante. Op wereldzaad 1337 lukte kolen mijnen vanaf 1,71 tegels en stopte het buiten twee tegels. De multiplayersmoketest, JavaScript-syntaxis en git diff --check slagen.
+
+
+## FPS-dip tijdens zoomen (2026-12-15)
+Plan op verzoek. Hergebruik vooraf getekende kaartdelen op alle zoomniveaus, met een scherpe, begrensde cache voor ingezoomd terrein. Vergelijk de frametijden in Chrome.
+De client gebruikt kaartdelen van 32 pixels per tegel bij uitzoomen en 64 bij inzoomen. Bij bouwen of mijnen worden beide caches bijgewerkt. Het vullen blijft per frame begrensd.
+Op wereldzaad 1337 in Chrome zes zoomniveaus gemeten bij de spawn en in dicht bos. Bij 1,47× daalde de mediane tijd tussen frames bij de spawn van 42,6 naar 6,9 ms en in het bos van 105,9 naar 6,9 ms. De laagste zoom bij een koude cache heeft nog een korte opbouwtijd. Beide caches verversen na bouwen en bomen kappen. Wateranimatie, multiplayersmoketest, JavaScript-syntaxis en git diff --check slagen.
+
+
+## Klikacties voor stapels (2026-12-15)
+Plan op verzoek. Voeg halveren en één item neerleggen toe aan inventaris en machines, en laat rechtsklik met items aan de cursor ook één item op de grond leggen. Behoud de bestaande snelkoppeling voor gebouwen en gebruik Shift+rechtsklik om gebouwstapels te splitsen.
+De server voert de rechtsklik uit op basis van de actuele cursor. De linkermuisknop pakt hele stapels op, legt ze neer en ondersteunt slepen tussen slots. In de interface, README en spelhandleiding staat de bediening.
+In Chrome op zaad 1337 getest met een oneven stapel, naar een inventarisvak, kist, oven en de grond, plus bouwen en slepen. Volle en onverenigbare slots apart gecontroleerd. De multiplayer-, kist-, autocrafter- en stroomtests, JavaScript-syntaxis en git diff --check slagen.
+
+
+## Startinserter en machineanimaties (2026-12-15)
+Plan op verzoek. Geef nieuwe spelers een Burner Inserter en maak werkende miners, ovens en assemblers zichtbaar met eenvoudige Canvas-animaties.
+De README, spelhandleiding en AI gebruiken de nieuwe startinventaris. De server stuurt activiteitswijzigingen en de browser tekent boorstof, vonken en draaiende tandwielen.
+Op wereldzaad 1337 zijn de startinventaris en het aan- en uitgaan van de miner en oven live in Chrome gecontroleerd. De assembleranimatie is in dezelfde browser met teststatus gecontroleerd en de servertick is afzonderlijk getest op productie, stroomuitval en doorwerken. De multiplayer-, kist-, autocrafter- en spelhulptests, syntaxis en git diff --check slagen.
+
+
+## Waarschuwingen bij machines (2026-12-15)
+Plan op verzoek. Plaats stroom- en brandstofsymbolen tegen de bovenrand van de machine en controleer de positie bij verschillende zoomniveaus.
+De waarschuwing gebruikt de echte voetafdruk. In Chrome op een testserver met zaad 1337 zijn 15 posities gemeten bij drie zoomniveaus. Dat dekt vier machinetypes en een positie voorbij tegel 99 op beide assen. JavaScript-syntaxis en git diff --check slagen.
+
+
+## Onzichtbare kistinhoud via inserter (2026-12-15)
+Plan op verzoek. Reproduceer de overdracht van band naar kist, herstel het artikeltype en controleer of het artikel uit de kist terug te pakken is.
+Op de echte gameserver met wereldzaad 1337 gereproduceerd. De oven stond met een numeriek banditem-ID in de kist.
+Inserters gebruiken nu voor banditems het artikeltype uit res. De nieuwe WebSocket-test faalde voor de fix en slaagde daarna tweemaal. De oven verschijnt met de juiste soort in de kistupdate en kan worden teruggepakt. De multiplayersmoketest, JavaScript-syntaxis en git diff --check slagen. Geen browsertest uitgevoerd.
+
+
 ## Publicatie naar master (2026-12-15)
 Plan op verzoek. Publiceer alle openstaande projectwijzigingen op origin/master na controle.
 De vier gameplaytests en de tickmeting draaiden elk op een eigen server met zaad 1337. Alle slaagden, met 19,8 positie-updates per seconde. Ook de spelhulptest met modelmock, JavaScript-syntaxis en de controle op sleutels in publicatiebestanden slaagden. Bij deze publicatieronde zijn de browser en de VIVES-dienst niet opnieuw getest.

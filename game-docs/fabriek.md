@@ -2,7 +2,7 @@
 
 ## Startinventaris en eerste stappen
 
-Bij je eerste spawn krijg je één Burner Miner, één oven en één gewone elektrische inserter. Plaats de miner op een ertsveld en geef hem hout of kool. Smelt het erts in de oven. De gewone inserter heeft stroom nodig. Met het craftmenu kun je onder meer banden, kisten en een Burner Inserter maken.
+Bij je eerste spawn krijg je één Burner Miner, één oven en één Burner Inserter. Plaats de miner op een ertsveld en geef hem hout of kool. Smelt het erts in de oven. Geef de Burner Inserter hout of kool om items tussen machines, kisten en loopbanden te verplaatsen. Via het craftmenu kun je onder meer banden en kisten maken.
 
 ## Ovens en brandstofmachines
 

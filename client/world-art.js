@@ -7,6 +7,7 @@ const WorldArt = (() => {
   const terrainCaches = new WeakMap();
   const chunkSize = 8;
   const chunkTile = 32;
+  const detailedChunkLimit = 64;
   const overviewColors = ['#405834', '#245462', '#57605a', '#81867b', '#8d6549', '#999278', '#315839', '#3d3228', '#777a70', '#706552'];
   const boulderColors = [
     ['#b2ad96', '#838170', '#454c41', '#ded6ba'],
@@ -353,7 +354,7 @@ const WorldArt = (() => {
     return Math.floor(noise(index * 127 + 87615) * 12);
   }
 
-  function drawTile(ctx, world, x, y, left, top, tile, overlap = 0) {
+  function drawTile(ctx, world, x, y, left, top, tile) {
     const index = y * world.w + x;
     const code = world.tiles[index];
     const variant = tileVariant(index);
@@ -371,7 +372,7 @@ const WorldArt = (() => {
     const anchor = code === 8 ? world.largeRocks?.get(index) : undefined;
     const textureCode = anchor !== undefined ? 0 : code === 1 || code >= 7 ? code : oreCode;
     const image = texture(textureCode, code === 1 ? 0 : variant, detail);
-    ctx.drawImage(image, left, top, tile + overlap, tile + overlap);
+    ctx.drawImage(image, left, top, tile, tile);
     if (anchor !== undefined) {
       // Splits één tekening aan tegelranden zodat ook chunkgrenzen kloppen.
       const sourceX = (x - anchor % world.w) * textureSize;
@@ -396,15 +397,6 @@ const WorldArt = (() => {
     ctx.stroke();
   }
 
-  function terrain(ctx, world, x, y, left, top, tile, time) {
-    drawTile(ctx, world, x, y, left, top, tile, .45);
-    const index = y * world.w + x;
-    if (tile >= 19 && world.tiles[index] === 1) {
-      const variant = tileVariant(index);
-      if (variant % 3 !== 0) ripple(ctx, x, y, left, top, tile, time, variant);
-    }
-  }
-
   function overviewTile(ctx, world, index) {
     const code = world.tiles[index];
     const plant = code === 0 ? world.vegetation?.[index] : 0;
@@ -420,8 +412,7 @@ const WorldArt = (() => {
     overview.height = world.h;
     const overviewCtx = overview.getContext('2d', { alpha: false });
     const columns = Math.ceil(world.w / chunkSize);
-    const rows = Math.ceil(world.h / chunkSize);
-    cache = { overview, overviewCtx, columns, chunks: new Array(columns * rows), water: [] };
+    cache = { overview, overviewCtx, columns, chunks: new Map(), detailedChunks: new Map(), water: [] };
     for (let index = 0; index < world.tiles.length; index++) {
       overviewTile(overviewCtx, world, index);
       if (world.tiles[index] !== 1) continue;
@@ -432,14 +423,14 @@ const WorldArt = (() => {
     return cache;
   }
 
-  function bakeChunk(world, chunk, left, top, width, height, paintTree) {
+  function bakeChunk(world, chunk, left, top, width, height, pixelsPerTile, paintTree) {
     const canvas = chunk?.canvas || document.createElement('canvas');
-    canvas.width = width * chunkTile;
-    canvas.height = height * chunkTile;
+    canvas.width = width * pixelsPerTile;
+    canvas.height = height * pixelsPerTile;
     const ctx = canvas.getContext('2d', { alpha: false });
     for (let y = top; y < top + height; y++) {
       for (let x = left; x < left + width; x++) {
-        drawTile(ctx, world, x, y, (x - left) * chunkTile, (y - top) * chunkTile, chunkTile);
+        drawTile(ctx, world, x, y, (x - left) * pixelsPerTile, (y - top) * pixelsPerTile, pixelsPerTile);
       }
     }
     // Ook bomen naast dit kaartdeel kunnen met hun kruin over de rand vallen.
@@ -447,7 +438,7 @@ const WorldArt = (() => {
       for (let x = Math.max(0, left - 1); x < Math.min(world.w, left + width + 1); x++) {
         const index = y * world.w + x;
         if (world.tiles[index] === 6) {
-          paintTree(ctx, (x - left + .5) * chunkTile, (y - top + .5) * chunkTile, chunkTile, index, world.amount[index]);
+          paintTree(ctx, (x - left + .5) * pixelsPerTile, (y - top + .5) * pixelsPerTile, pixelsPerTile, index, world.amount[index]);
         }
       }
     }
@@ -456,27 +447,43 @@ const WorldArt = (() => {
 
   function cachedTerrain(ctx, world, x0, y0, x1, y1, ox, oy, tile, time, paintTree) {
     const cache = getTerrainCache(world);
+    const detailed = tile > chunkTile * 1.25;
+    const chunks = detailed ? cache.detailedChunks : cache.chunks;
+    const pixelsPerTile = detailed ? textureSize : chunkTile;
+    const ratio = devicePixelRatio;
     const deadline = performance.now() + 4;
-    let baked = 0;
+    let baked = 0, visibleChunks = 0;
     for (let top = Math.floor(y0 / chunkSize) * chunkSize; top < y1; top += chunkSize) {
       for (let left = Math.floor(x0 / chunkSize) * chunkSize; left < x1; left += chunkSize) {
         const index = top / chunkSize * cache.columns + left / chunkSize;
         const width = Math.min(chunkSize, world.w - left);
         const height = Math.min(chunkSize, world.h - top);
-        let chunk = cache.chunks[index];
+        visibleChunks++;
+        let chunk = chunks.get(index);
         // Verdeel het vullen van de cache over frames bij een koude start of een zoomsprong.
         if ((!chunk || chunk.dirty) && (baked === 0 || (baked < 6 && performance.now() < deadline))) {
-          chunk = cache.chunks[index] = bakeChunk(world, chunk, left, top, width, height, paintTree);
+          chunk = bakeChunk(world, chunk, left, top, width, height, pixelsPerTile, paintTree);
+          chunks.set(index, chunk);
           baked++;
         }
-        const ratio = devicePixelRatio;
+        if (detailed && chunk) {
+          // Bewaar de laatst gebruikte kaartdelen als de speler over de kaart loopt.
+          chunks.delete(index);
+          chunks.set(index, chunk);
+        }
+        const fallback = detailed ? cache.chunks.get(index) : cache.detailedChunks.get(index);
+        const image = chunk?.canvas || fallback?.canvas;
         const sx = Math.round((ox + left * tile) * ratio) / ratio;
         const sy = Math.round((oy + top * tile) * ratio) / ratio;
         const w = Math.round((ox + (left + width) * tile) * ratio) / ratio - sx;
         const h = Math.round((oy + (top + height) * tile) * ratio) / ratio - sy;
-        if (chunk) ctx.drawImage(chunk.canvas, sx, sy, w, h);
+        if (image) ctx.drawImage(image, sx, sy, w, h);
         else ctx.drawImage(cache.overview, left, top, width, height, sx, sy, w, h);
       }
+    }
+    if (detailed) {
+      const limit = Math.max(detailedChunkLimit, visibleChunks);
+      while (chunks.size > limit) chunks.delete(chunks.keys().next().value);
     }
     if (tile >= 19) {
       for (const { x, y, variant } of cache.water) {
@@ -497,8 +504,11 @@ const WorldArt = (() => {
       const lastRow = Math.floor(Math.min(world.h - 1, y + 1) / chunkSize);
       for (let row = firstRow; row <= lastRow; row++) {
         for (let col = firstCol; col <= lastCol; col++) {
-          const chunk = cache.chunks[row * cache.columns + col];
+          const chunkIndex = row * cache.columns + col;
+          const chunk = cache.chunks.get(chunkIndex);
+          const detailed = cache.detailedChunks.get(chunkIndex);
           if (chunk) chunk.dirty = true;
+          if (detailed) detailed.dirty = true;
         }
       }
     }
@@ -542,5 +552,5 @@ const WorldArt = (() => {
     ItemIcons.draw(ctx, type, x, y - h * .05, Math.min(w, h) * extent);
   }
 
-  return { terrain, cachedTerrain, invalidate, chassis, staticMachine };
+  return { cachedTerrain, invalidate, chassis, staticMachine };
 })();

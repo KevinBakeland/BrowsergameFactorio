@@ -50,9 +50,10 @@ function check(cond, label) {
   check(a.st.world.w === 240 && a.st.world.h === 180 && a.st.world.tiles.length === 240 * 180,
     'wereldafmetingen kloppen (240x180)');
   for (const { st } of [a, b]) {
-    check(['burner_miner', 'oven', 'inserter'].every((item) =>
+    check(['burner_miner', 'oven', 'burner_inserter'].every((item) =>
       st.inv.slots.some((slot) => slot?.id === item && slot.n === 1)),
     st.name + ' heeft de drie startmachines');
+    check(st.inv.slots.every((slot) => slot?.id !== 'inserter'), st.name + ' krijgt een burner inserter in plaats van een elektrische');
   }
 
   // zoek een ertsteegel die bereikbaar is (BFS via droge tegels)
