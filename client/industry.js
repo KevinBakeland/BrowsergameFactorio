@@ -1,6 +1,7 @@
 'use strict';
 
 const Industry = (() => {
+  const steamPower = { boilerCycleMs: 2000, steamPerCycle: 10, boilerSteamCapacity: 100, energyPerSteam: 2, generatorPower: 5 };
   const buildings = {
     assembler2:    { name: 'Assembling machine 2', size: 3, inputs: { autocrafter: 1, basic_chip: 3, gear: 5, steel_plate: 2 }, ms: 500, power: 1.5 },
     belt_fast:     { name: 'Fast transport belt', size: 1, inputs: { belt: 1, gear: 5 }, ms: 500, belt: 'belt' },
@@ -66,7 +67,7 @@ const Industry = (() => {
     return ports;
   }
 
-  return { buildings, names, components, processes, liquids, poles, beltKind, fluidPorts };
+  return { steamPower, buildings, names, components, processes, liquids, poles, beltKind, fluidPorts };
 })();
 
 if (typeof module !== 'undefined') module.exports = Industry;

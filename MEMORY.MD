@@ -1,5 +1,95 @@
 # Fabriek.io — werknotities
 
+## Publicatie naar master (2026-12-15)
+Plan op verzoek. Publiceer alle openstaande projectwijzigingen op origin/master na controle.
+De vier gameplaytests en de tickmeting draaiden elk op een eigen server met zaad 1337. Alle slaagden, met 19,8 positie-updates per seconde. Ook de spelhulptest met modelmock, JavaScript-syntaxis en de controle op sleutels in publicatiebestanden slaagden. Bij deze publicatieronde zijn de browser en de VIVES-dienst niet opnieuw getest.
+
+
+## Projectuitleg (2026-12-15)
+Plan op verzoek. Maak een aparte uitleg van de belangrijkste bestanden en bibliotheken en link die vanuit de README.
+De uitleg staat in PROJECTUITLEG.md. Alle 22 documentlinks, de README-link en de npm-afhankelijkheden zijn gecontroleerd. De witruimtecontrole en git diff --check slagen.
+
+
+## Struiken en lang gras (2026-12-15)
+Goedgekeurd plan. Voeg decoratieve struiken en lang gras toe op grasland. Houd deze begroeiing doorloopbaar en ruim haar definitief op onder een geplaatst gebouw. Spelers die later verbinden zien dezelfde kale plekken.
+
+- De server genereert een afzonderlijke decoratielaag met grasplukken en struiken op grasland. Bouwen verwijdert begroeiing onder de volledige voetafdruk. De client ververst de kaartcache. Een nieuwe verbinding ontvangt de actuele decoratielaag.
+- Op zeven wereldzaden gecontroleerd dat begroeiing op doorloopbare grond zonder mijnvoorraad staat. In Chrome vóór en na het bouwen en slopen van een 2×2-boiler bekeken. Ook herverbinden behoudt de kale plek. De WebSocket-tests en de spelhulptest slagen. De losse tickmeting gaf 19,8 positie-updates per seconde. Syntaxis en `git diff --check` slagen.
+
+## Opdracht 10 en 11 · tools en spelhandleidingen (2026-12-15)
+Goedgekeurd plan. Breid de bestaande privéchat uit met alleen-lezen toegang tot de eigen inventaris en positie en met het opzoeken van goedgekeurde Markdown-spelhandleidingen. Gebruik dezelfde begrensde tooluitvoering voor een terminalexperiment.
+
+- De Node-server geeft het model vier alleen-lezen tools. De WebSocket-sessie bepaalt wiens positie en inventaris gelezen worden. `get_recipe` gebruikt de echte craftinggegevens. `search_docs` en `read_doc` werken met een vaste lijst uit `game-docs/`, daarna toont de privéchat de werkelijk gelezen bronnen. De spelhulp bewaart per speler alleen de gewone gespreksbeurten. Een vraag heeft maximaal vier modelaanvragen en zes toolaanroepen.
+- `node experiments/llm/tools.js --one-tool` demonstreert spelerstatus en dezelfde opdracht zonder vlag combineert die met een recept. Geladen VIVES-sleutel vereist voor live antwoorden.
+- `node tests/game-helptest.js`, Chrome via de echte WebSocket met een modelmock en de vijf bestaande servertests slagen. Getest op frisse spelerstatus, gescheiden gesprekken, documentbronnen, ongeldige argumenten, verboden document-ID’s en toollimieten. Syntaxis en `git diff --check` slagen. De echte schooldienst is niet gebruikt omdat de sleutel in deze terminal ontbreekt.
+
+## Opdracht 06 · projectskills (2026-12-15)
+De GitHub-workflowskill legt vast hoe je wijzigingen beoordeelt, relevante tests kiest, een commit voorbereidt en na toestemming publiceert. De tweede skill beschrijft hoe je wijzigingen aan Fabriek.io via de echte gameserver verifieert. Beide staan onder `.agents/skills/`.
+
+De metadata, mapnamen en projectverwijzingen zijn lokaal gecontroleerd. De gebruiksdemonstratie in twee nieuwe VS Code-chats staat nog open. Roep `github-workflow` eerst expliciet aan voor een Git-review. Vraag in de tweede chat om dezelfde review zonder de skill te noemen en kijk of VS Code de skill vanzelf laadt. Gebruik daarna een apart verzoek voor de commit en push.
+
+## Minder kliffen en toegankelijke binnenruimtes (2026-12-15)
+Goedgekeurd plan. Verspreid ongeveer tien formaties over de kaart, met twee grotere hoefijzervormige kliffen en kleinere, losse randen. Behoud open ingangen en controleer de routes vanaf de spawn.
+
+- De generator probeert tien formaties te plaatsen met minstens 48 tegels tussen hun centra. Twee grotere hoefijzers omsluiten gras rond een vrije ingang. De generator reserveert het looppad tot binnenin en controleert bereikbaarheid vanaf de spawn voordat een klif geplaatst wordt. De andere formaties zijn korte, losse randen.
+- Bij 31 wereldzaden verschenen 9–10 formaties en vier toegankelijke grotere kliffen. De bewegingslogica is getest door op zaad 1337 via alle vier ingangen naar binnen en weer buiten te lopen. De klifwand blijft onbebouwbaar. Chrome toonde de ingang en binnenruimte op 0,62×. Na de verlaging naar twee is de generatie opnieuw getest op 31 wereldzaden. Elk had precies twee bereikbare binnenruimtes en in totaal negen of tien formaties. Alle vijf WebSocket-tests, syntaxis en `git diff --check` slagen.
+
+## Steilere en rafeligere klifranden (2026-12-15)
+Goedgekeurd plan. Teken een smalle gebroken rotsrand boven donkere klifvlakken met verticale scheuren, schaduw en steenschilfers. Behoud de wereldindeling, doorgangen en rotsblokken.
+
+- De Canvas-tekening volgt de buitenranden van kliftegels. Smalle lichte bovenranden, donkere rotsvlakken met breuklijnen en puin geven diepte. De bovenkant sluit aan op de graskleur. Randen lopen taps toe bij bochten.
+- Op kaartzaad 1337 in Chrome bekeken op 0,85×. Rechte klifdelen, bochten en de doorgang renderen zonder browserfouten. Alle vijf WebSocket-tests, JavaScript-syntaxis en `git diff --check` slagen.
+
+## Natuurlijke kliffen en grote rotsen (2026-12-15)
+Goedgekeurd plan. Maak klifranden grilliger met brede plateaus en behoud hun doorgangen. Voeg 2×2-rotsen toe als één obstakel, met meer steen en bonuserts en vier tegels die tegelijk vrijkomen.
+
+- Klifranden krijgen onregelmatige verbredingen. Aangrenzende tegels delen plateaus met steile rotsvlakken langs de buitenkant en losse steentjes aan de voet. De generator bewaart de geplande doorgangen en controleert bereikbaarheid.
+- Grote rotsen beslaan 2×2 tegels en delen één tekening, mijnvoorraad en ertsbonus. Ze leveren 16–28 steen en één bonusstapel van 3–6 kool, ijzererts of kopererts. Het standaardwereldzaad heeft 39 grote rotsen.
+- Wereldgeneratie op 25 zaden getest op bereikbaarheid, rotsoppervlakken, olie-footprints en determinisme. De productiecode bevestigt blokkeren, breken, één ertsbonus en gelijktijdig vrijkomen van vier bouwtegels. In Chrome de klifranden en de grote rots op een kaartdeelgrens bekeken. Alle vijf WebSocket-tests, JavaScript-syntaxis en `git diff --check` slagen.
+
+## Rotsblokken en kliffen (2026-12-15)
+Goedgekeurd plan. Vul open gebieden met verschillende breekbare rotsblokken die steen en een willekeurige ertsbonus geven. Voeg grillige onbebouwbare klifranden met doorgangen toe. Houd de spawn en routes naar starterts bereikbaar.
+
+- De generator vult open gras met losse rotsblokken en groepjes en plaatst gebogen klifranden met doorgangen van twee of drie tegels. Een deel van de randen ligt bij meren. Rotsen en kliffen blokkeren lopen, rijden en bouwen. De generator controleert bereikbaarheid vanaf de spawn en houdt de spawn, olie-footprints en bestaande grondstoffen vrij.
+- Rotsblokken geven vier tot acht steen en bij de laatste slag één tot drie kool, ijzererts of kopererts. Breken laat gras achter. Bij een volle inventaris valt overtollige ertsbonus op de grond.
+- Op 25 wereldzaden gecontroleerd op determinisme, bereikbaarheid en olie-footprints. De productiecode is getest op botsingen voor spelers en auto's, plaatsing, breken, volle inventaris, eenmalige ertsbonus en bouwen op vrijgekomen gras. De obstakelweergave is uitgezoomd bekeken in Chrome. Alle vijf WebSocket-tests, JavaScript-syntaxis en `git diff --check` slagen.
+
+## Schaarse olie en natuurlijke bossen (2026-12-15)
+Goedgekeurd plan. Verspreid ongeveer 10–12 oliegroepen over de kaart, met drie of vier afzonderlijke bronnen per groep. Laat bossen als onregelmatige gebieden met open plekken en verschillende groottes groeien en houd de spawn vrij.
+
+- De generator kiest verspreide oliecentra over de hele kaart. De groepen bevatten drie of vier bronnen, met minimaal vier tegels tussen bronnen op minstens één as. De bosdichtheid varieert over de hele kaart, met kleinere open plekken en grillige randen. Er staan geen bomen binnen tien tegels van het spawnpunt.
+- Bij 47 wereldzaden telde de kaart telkens 10–12 oliegroepen. Getest op groepsgrootte, onderlinge afstand, water bij pumpjacks, opbrengst, boomvoorraad, vrije spawn en determinisme. Wereldzaad 1337 telt 11 groepen met samen 40 bronnen. De bosverdeling is uitgezoomd in Chrome bekeken en alle vijf WebSocket-tests slagen. Syntaxis en `git diff --check` slagen.
+
+## Camera volgen en meer grondstoffen (2026-12-15)
+Goedgekeurd plan. Laat de camera op elk zoomniveau de speler volgen. Geef elke gewone ertstegel 200 eenheden, genereer per soort 7–10 verspreide velden en plaats olie in groepen van drie of vier bronnen met ruimte voor afzonderlijke pumpjacks.
+
+- De camera blijft de speler of diens auto volgen op elk zoomniveau. Een gewoon ertsveld bevat 200 eenheden per tegel. De generator voegt één gewoon veld per grondstof toe. Oliegroepen tellen drie of vier bronnen, met minimaal vier tegels afstand op ten minste één as. De olieopbrengst per bron blijft 18–32 per seconde.
+- Bij 40 wereldzaden nam het aantal gewone velden toe van 1.323 naar 1.476 (+11,6%). Alle 1.920 groepen hadden drie of vier bronnen. Gecontroleerd op droge 3×3-plaatsingsruimte, onderlinge afstand, olieopbrengst en ertsvoorraad. Chrome bevestigde uitzoomen en blijven volgen in een kaarthoek op 0,45× met gesimuleerde spelerposities. Alle vijf WebSocket-tests, de syntaxiscontrole en `git diff --check` slagen.
+
+## Grotere wereld, startinventaris en scrollen (2026-12-15)
+Goedgekeurd plan. Verdubbel beide kaartzijden naar 240×180 tegels, geef nieuwe spelers één Burner Miner, één oven en één gewone inserter en beperk wereldzoom tot het speelveld. Controleer bereikbare startertsen en scrollen in de menu's.
+
+- De wereld telt 240×180 tegels. Meren behouden hun schaal en ontbrekende startertsen krijgen een bereikbaar veld op droge grond rond de spawn. Nieuwe spelers beginnen binnen de spawntegel en ontvangen één Burner Miner, één oven en één gewone elektrische inserter. De kaartzoom reageert alleen op het muiswiel boven het speelveld.
+- Alle vier startertsen waren bereikbaar bij 77 geteste wereldzaden. Chrome bevestigde de startinventaris, scrollen in het craftmenu zonder kaartzoom en zoomen op het speelveld. De vijf WebSocket-tests slaagden, inclusief de aangepaste kaartopstelling voor water, stoom en stroom. Syntaxis en `git diff --check` slagen.
+
+## Opruiming van de projectstructuur (2026-12-15)
+Goedgekeurd plan. Verwijder de verouderde testserver en de tijdelijke craftscripts, haal de ongebruikte functie `inRange` weg en groepeer de bruikbare tests in `tests/`. Werk de README bij en draai de tests tegen de huidige server.
+
+- Vijf bruikbare scripts staan samen onder `tests/`. Ze gebruiken `PORT` en kunnen op aparte instanties van de echte gameserver draaien. De oude testserver, de daarvan afhankelijke timingtest en het tijdelijke craftscript zijn verwijderd. Ook `inRange` in `server/index.js` is verwijderd. De README bevat de actuele mapindeling en testcommando's.
+- Alle vijf scripts liepen succesvol op afzonderlijke verse servers met zaad 1337. De tickmeting rekent nu met werkelijk verstreken tijd en registreerde 20,4 positie-updates per seconde. Syntaxis van alle project-JavaScript en `git diff --check` slagen.
+
+## Gebouwen en auto's oprapen na sloop (2026-12-15)
+Goedgekeurd plan. Laat gebouwen en auto's die uit een inventaris zijn geplaatst als voorwerp op de grond vallen. Gebruik de bestaande optie om voorwerpen op te rapen. Inhoud en brandstof vallen apart. De bestaande sloopregels voor bezette auto's en gratis cheatgebouwen blijven gelden.
+
+- Een uit de inventaris geplaatst gebouw valt op het midden van het vloeroppervlak. Een auto valt op zijn actuele positie. Bij overlappende voorwerpen kiest de klik het bovenste item, zodat de machine of auto vóór de onderliggende inhoud kan worden opgeraapt.
+- Productiehandlers getest op plaatsen, slopen, erop aflopen en oppakken met een tweede speler, volle inventaris, herplaatsen, losse inhoud en brandstof, cheatgebouwen en het slopen van een verplaatste auto na uitstappen. De Canvas-klikhandler is apart getest op overlappende items. JavaScript-syntaxis en `git diff --check` slagen. Geen visuele browsertest uitgevoerd.
+
+## Zuinigere stoomstroom (2026-12-15)
+Goedgekeurd plan. Verdubbel de elektriciteit per kool, behoud het maximale generatorvermogen en stop stoomverbruik als het net vol of losgekoppeld is. Controleer verbruik en hervatten onder belasting.
+
+- De boiler maakt per twee seconden tien stoom uit één water en één kool of twee hout. De generator levert twee energie per stoom en maximaal vijf energie per seconde. Hij neemt alleen stoom af voor de beschikbare ruimte in het net. Een volle stoomketen stopt daardoor ook de boiler.
+- Productiecode getest op vermogen, gedeeltelijk volle en losgekoppelde netten, hout, respect voor buffercapaciteit, twintig gesimuleerde minuten zonder extra verbruik bij volle buffers en automatisch hervatten bij stroomvraag. De bestaande stroom- en pijptest slaagde op een lokale server. JavaScript-syntaxis en `git diff --check` slagen. De aangepaste panelen zijn niet visueel getest.
+
 ## Burner miner en burner inserter (2026-12-11)
 Goedgekeurd plan. Voeg vanaf de start craftbare varianten toe volgens de bestaande miner en inserter. Gebruik hout en kool zonder aansluiting op het stroomnet. Ondersteun handmatig vullen, banden en inserters en test verbruik en hervatten.
 
@@ -157,7 +247,7 @@ Multiplayer Factorio-achtje, Node (express + ws). Server-geautoriseerd, 20 TPS. 
 
 ## Draaien
 - Server: `node server/index.js` (vanuit de fabriek-map) → http://localhost:3000. Na wijzigingen aan server-code: herstarten verplicht (oude terminal killen, command opnieuw).
-- Testserver (ws-tests): `$env:PORT='3001'; node server/_testserver.js` (heeft `testgive`-cheat; port 3001 zodat productie op 3000 ongestoord blijft).
+- Testserver (ws-tests): `$env:PORT='3001'; $env:WORLD_SEED='1337'; node server/index.js`. Start een script uit `tests/` in een aparte terminal met dezelfde `PORT`.
 
 ## Sessie: generator meer stroom + orphan-net bug (2026-11-25, user)
 **Doel (user):** "de stoom generator meer stroom moet maken" → `GEN_RATE` 3→5 (server/index.js). Client-legenda "5 stoom/s → energie" aangepast.

@@ -1,15 +1,14 @@
 // snelle ws-smoketest voor de autocrafter
 const WebSocket = require('ws');
-const ws = new WebSocket('ws://localhost:3000');
-let joined = false, buildings = [], placedId = null;
+const ws = new WebSocket('ws://localhost:' + (process.env.PORT || 3000));
+let placedId = null;
 const events = [];
 
 ws.on('message', (data) => {
   const m = JSON.parse(data);
   if (m.t === 'init') {
-    joined = true;
     ws.send(JSON.stringify({ t: 'chat', text: '/cheat' }));
-    buildings = m.buildings || [];
+    const buildings = m.buildings || [];
     const self = (m.players || []).find(p => p.id === m.you);
     const px = Math.floor(self.x), py = Math.floor(self.y);
     // zoek een 2x2 vlak zonder water/gebouw

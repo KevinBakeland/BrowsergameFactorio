@@ -6,13 +6,13 @@ const WebSocket = require('ws');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const layout = [
-  ['pump', 56, 45, 2],
-  ['pipe', 57, 45, 0],
-  ['pipe', 58, 45, 0],
-  ['boiler', 59, 45, 2],
-  ['pipe', 61, 45, 0],
-  ['pipe', 62, 45, 0],
-  ['generator', 63, 45, 0],
+  ['pump', 116, 66, 2],
+  ['pipe', 117, 66, 0],
+  ['pipe', 118, 66, 0],
+  ['boiler', 119, 66, 2],
+  ['pipe', 121, 66, 0],
+  ['pipe', 122, 66, 0],
+  ['generator', 123, 66, 0],
 ];
 
 async function run({ power = false } = {}) {
@@ -40,8 +40,8 @@ async function run({ power = false } = {}) {
     else if (m.t === 'perr') errors.push(m.msg);
     else if (m.t === 'belts') {
       pipes = m.pipes;
-      for (const tile of ['57,45', '58,45']) {
-        const pipe = buildings.get(tile);
+      for (const [, x, y] of layout.slice(1, 3)) {
+        const pipe = buildings.get(x + ',' + y);
         if (pipes[pipe?.id]?.s) gotSteamInWaterPipe = true;
       }
     }
@@ -83,11 +83,11 @@ async function run({ power = false } = {}) {
     await until(() => world, 'Geen wereld ontvangen');
     send({ t: 'chat', text: '/cheat' });
     await until(() => cheat, 'Bouwcheat niet actief');
-    assert.equal(world.tiles[45 * world.w + 55], 1, 'Deze testopstelling verwacht wereldzaad 1337');
-    assert.equal(world.tiles[49 * world.w + 62], 2, 'Kolenveld ontbreekt');
+    assert.equal(world.tiles[66 * world.w + 115], 1, 'Deze testopstelling verwacht wereldzaad 1337');
+    assert.equal(world.tiles[95 * world.w + 125], 2, 'Kolenveld ontbreekt');
 
-    await walkTo(62.5, 48.5);
-    send({ t: 'mine', x: 62, y: 49 });
+    await walkTo(125.5, 94.5);
+    send({ t: 'mine', x: 125, y: 95 });
     const coalSlot = await until(() => {
       const slot = inv.slots.findIndex((s) => s?.id === 'coal' && s.n >= 4);
       return slot >= 0 ? { slot } : null;
@@ -96,9 +96,10 @@ async function run({ power = false } = {}) {
     send({ t: 'grab', slot: coalSlot.slot });
     await until(() => inv.cursor?.id === 'coal', 'Geen kolen op de cursor');
 
-    await walkTo(60.5, 44.5);
+    await walkTo(120.5, 94.5);
+    await walkTo(120.5, 65.5);
     const [, water1, water2, boiler, steam1, steam2, gen] = await placeLayout();
-    const pole = power ? await place(['pole', 65, 44, 0]) : null;
+    const pole = power ? await place(['pole', 125, 65, 0]) : null;
     send({ t: 'dropslot', slot: 0, dst: { kind: 'm', id: boiler.id } });
     await until(() => updates.get(boiler.id)?.boiler?.water >= 1, 'Boiler ontvangt geen water');
     await until(() => updates.get(gen.id)?.gen?.steam >= 1, 'Generator ontvangt geen stoom');

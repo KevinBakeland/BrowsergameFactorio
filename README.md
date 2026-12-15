@@ -55,7 +55,7 @@ exact dezelfde wereld (en je kunt niet cheaten).
 
 Bij start toont de server:
 
-> `Fabriek.io draait op http://localhost:3000 (wereldzaad 1337, 120x90)`
+> `Fabriek.io draait op http://localhost:3000 (wereldzaad 1337, 240x180)`
 
 > ⚠️ **LET OP:** de wereld leeft alleen in het geheugen van de server.
 > Server herstarten = een verse, lege wereld. Er is nog geen bewaren op schijf.
@@ -107,13 +107,20 @@ browser onthouden, in `localStorage` onder `fabriek_binds`).
 | `/ai <vraag>` | Privé-spelhulp + meteen een vraag stellen          |
 | `/cheat`      | Cheat-modus (lokaal)                               |
 
+Probeer `/ai Hoeveel steen heb ik en hoeveel moet ik nog verzamelen voor een oven?` voor een antwoord over je eigen inventaris. Met `/ai Hoe sluit ik een stoomgenerator aan?` kan de bot de spelhandleiding raadplegen. De chat toont de gebruikte handleiding en sectie bij het antwoord.
+
+Met een geladen school-API-sleutel kun je de tooluitvoering ook in de terminal volgen. `node experiments/llm/tools.js --one-tool` demonstreert één tool op een fictieve speler. `node experiments/llm/tools.js` combineert de inventaris met een craftingrecept.
+
 ---
 
 ## 4. Wat er in het spel kan
 
-- **Wereld:** 120×90 tegels, deterministisch gegenereerd uit een zaad.
-  Tegeltypes: gras, water, kolenerts, ijzererts, kopererts, steen, bomen, olie.
-- **Grondstoffen:** erts minen, bomen kappen, olie pompen.
+- **Wereld:** 240×180 tegels, deterministisch gegenereerd uit een zaad.
+- **Startinventaris:** één Burner Miner, één oven en één gewone elektrische inserter.
+  Tegeltypes: gras, water, kolenerts, ijzererts, kopererts, steen, bomen, olie, rotsblokken en kliffen.
+- **Begroeiing:** struiken en lang gras zijn decoratief. Bij het plaatsen van een gebouw verdwijnt de begroeiing onder het hele oppervlak.
+- **Obstakels:** rotsblokken en kliffen blokkeren lopen, rijden en bouwen. Breek rotsblokken met een linksklik voor steen en een ertsbonus. Grote rotsen nemen 2×2 tegels in en leveren meer grondstoffen op. De kaart heeft ongeveer tien klifformaties. Twee grotere hoefijzervormige kliffen hebben een ingang naar een open binnenruimte.
+- **Grondstoffen:** elke ertstegel bevat 200 eenheden. Olie is schaars. De kaart bevat ongeveer tien tot twaalf groepjes van drie of vier bronnen, met ruimte voor afzonderlijke pumpjacks.
 - **Gebouwen:** miner, kist, inserter, loopband, oven, autocrafter, waterpomp,
   pijp, boiler, stoomgenerator, stroompaal, research-lab, auto en de
   olie-industrie (raffinage, chemicaliën, etc.).
@@ -131,6 +138,8 @@ browser onthouden, in `localStorage` onder `fabriek_binds`).
 
 ## 5. Projectstructuur
 
+Voor een uitleg per onderdeel en bibliotheek, zie [Hoe Fabriek.io in elkaar zit](PROJECTUITLEG.md).
+
 Waar de belangrijkste files zitten:
 
 ```
@@ -140,7 +149,7 @@ fabriek/
 ├─ AGENTS.MD            samenwerkingsregels voor (AI-)bijdragers
 ├─ MEMORY.MD            werknotities / geheugen van wat er gedaan is
 ├─ Ideas.md             functie-ideeën
-└─ _ticktest.js         (los) test-scriptje, geen onderdeel van de game
+│
 
 ├─ server/              DE SERVER (autoritaire game-logic)
 │  ├─ index.js          HOOFDBESTAND: express + WebSocket server, alle
@@ -149,10 +158,7 @@ fabriek/
 │  ├─ world.js          deterministische wereldgeneratie uit een zaad
 │  ├─ research.js       technologieën, science, research-logic
 │  ├─ fluid-industry.js olie-/vloeistof-industrie (raffinage, chemicaliën)
-│  ├─ game-help.js      prompt-bouw + spelhulp voor de AI-chat (/ai)
-│  └─ smoketest.js, pipetest.js, craftqueuetest.js, eleksmoketest.js,
-│     _actest.js, _crafttimingtest.js, _testserver.js
-│                       losse test-/verificatie-scripts (niet nodig om te spelen)
+│  └─ game-help.js      prompt-bouw + spelhulp voor de AI-chat (/ai)
 │
 ├─ client/              DE CLIENT (browser: Canvas + input)
 │  ├─ index.html        HOOFDPAGINA: canvas, HUD, inventaris, craft,
@@ -169,12 +175,36 @@ fabriek/
 │  ├─ audio.js          Web Audio soundtrack + geluidseffecten (met dempknop)
 │  └─ style.css         styling van de UI
 │
-├─ experiments/         EXPERIMENTEN (niet noodzakelijk voor de game)
-│  └─ llm/chat.js       VIVES-school LLM chat-experiment; /ai in de game
-│                       gebruikt dezelfde schooldienst (via server/game-help.js)
+├─ game-docs/           goedgekeurde spelhandleidingen voor de spelhulp
 │
-└─ agents/skills/       AI-agent skills (niet gamecode)
+├─ tests/               tests van de spelhulp en de draaiende gameserver
+│  ├─ smoketest.js      multiplayer, lopen, mijnen en chat
+│  ├─ autocraftertest.js plaatsing en receptkeuze van de autocrafter
+│  ├─ pipetest.js       water, stoom en vloeistofstromen
+│  ├─ eleksmoketest.js  leidingtest met stroomproductie en afkoppelen
+│  ├─ ticktest.js       meet het aantal positie-updates per seconde
+│  └─ game-helptest.js  privéchat, tools en bronvermeldingen met een modelmock
+│
+└─ experiments/
+   └─ llm/              VIVES-school experimenten met chat en tools
 ```
+
+Start een aparte server voor tests vanuit de hoofdmap met PowerShell.
+
+```powershell
+$env:PORT = '3001'
+$env:WORLD_SEED = '1337'
+node server/index.js
+```
+
+Draai een test in een tweede PowerShell-venster met dezelfde poort.
+
+```powershell
+$env:PORT = '3001'
+node tests/smoketest.js
+```
+
+Start voor `pipetest.js` en `eleksmoketest.js` telkens een verse server, zodat de testopstelling vrij is. Draai `node tests/game-helptest.js` rechtstreeks vanuit de hoofdmap voor de spelhulptest met modelmock.
 
 ---
 
@@ -194,7 +224,7 @@ voor de echte netwerk-logic op de server als voor de tekening op de client.
 - **Tick-loop:** de server tickt op een vast rooster van 50 ms = **20 updates
   per seconde** (driftvrij). Beweging, mijnwerk en machines worden hier
   geïntegreerd.
-- **Wereld:** 120×90 tegels, gegenereerd vanuit een zaad (deterministisch).
+- **Wereld:** 240×180 tegels, gegenereerd vanuit een zaad (deterministisch).
 - **Snelheid:** speler = 5.2 tegels/sec; minen = 1.4 ertseenheden/sec;
   band = 1.6 tegels/sec.
 - **Stroomnet:** `rebuildNets()` (in `server/index.js`) bouwt na elke

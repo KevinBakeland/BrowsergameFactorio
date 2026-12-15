@@ -1,11 +1,11 @@
 'use strict';
 // Eenvoudige smoke test: 2 spelers verbinden, bewegen, minen.
-// Run: node server/smoketest.js  (server moet draaien op localhost:3000)
+// Run: node tests/smoketest.js met een draaiende gameserver.
 
 const WebSocket = require('ws');
 
 function bot(name, opts = {}) {
-  const ws = new WebSocket('ws://localhost:3000');
+  const ws = new WebSocket('ws://localhost:' + (process.env.PORT || 3000));
   const st = { name, joined: false, pos: null, inv: null, minedEvents: 0, mined: {}, chat: [] };
   ws.on('open', () => ws.send(JSON.stringify({ t: 'join', name })));
   ws.on('message', (b) => {
@@ -47,7 +47,13 @@ function check(cond, label) {
   const b = bot('TestB');
   await sleep(700);
   check(a.st.joined && b.st.joined, 'beide spelers hebben init ontvangen');
-  check(a.st.world.tiles.length === a.st.world.w * a.st.world.h, 'wereldafmetingen kloppen (' + a.st.world.w + 'x' + a.st.world.h + ')');
+  check(a.st.world.w === 240 && a.st.world.h === 180 && a.st.world.tiles.length === 240 * 180,
+    'wereldafmetingen kloppen (240x180)');
+  for (const { st } of [a, b]) {
+    check(['burner_miner', 'oven', 'inserter'].every((item) =>
+      st.inv.slots.some((slot) => slot?.id === item && slot.n === 1)),
+    st.name + ' heeft de drie startmachines');
+  }
 
   // zoek een ertsteegel die bereikbaar is (BFS via droge tegels)
   const w = a.st.world;

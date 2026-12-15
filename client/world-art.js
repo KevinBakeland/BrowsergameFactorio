@@ -2,11 +2,17 @@
 
 const WorldArt = (() => {
   const tiles = new Map();
+  const largeBoulders = new Map();
   const shores = new WeakMap();
   const terrainCaches = new WeakMap();
   const chunkSize = 8;
   const chunkTile = 32;
-  const overviewColors = ['#405834', '#245462', '#57605a', '#81867b', '#8d6549', '#999278', '#315839', '#3d3228'];
+  const overviewColors = ['#405834', '#245462', '#57605a', '#81867b', '#8d6549', '#999278', '#315839', '#3d3228', '#777a70', '#706552'];
+  const boulderColors = [
+    ['#b2ad96', '#838170', '#454c41', '#ded6ba'],
+    ['#a1aeb0', '#6b7b79', '#3b4848', '#d2d7cb'],
+    ['#b6a48d', '#876e58', '#594638', '#d4c2a2'],
+  ];
   const neighbors = [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, 1], [-1, -1], [1, -1]];
   const textureSize = 64;
   const oreColors = {
@@ -59,6 +65,53 @@ const WorldArt = (() => {
     }
   }
 
+  function tallGrass(ctx, variant) {
+    const colors = ['#677845', '#829458', '#a4a76b'];
+    for (let tuft = 0; tuft < 2; tuft++) {
+      const key = variant * 271 + tuft * 83;
+      const x = 14 + tuft * 24 + noise(key) * 11;
+      const y = 33 + noise(key + 1) * 18;
+      ctx.fillStyle = '#283b2a62';
+      ctx.beginPath();
+      ctx.ellipse(x + 2, y + 1, 9, 3.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      for (let blade = 0; blade < 5; blade++) {
+        const sample = key + blade * 19;
+        const base = x + (blade - 2) * 2.4;
+        const reach = 10 + noise(sample + 9) * 12;
+        const bend = (noise(sample + 11) - .5) * 13 + (blade - 2) * 2;
+        ctx.beginPath();
+        ctx.moveTo(base - 1.4, y);
+        ctx.quadraticCurveTo(base + bend * .2, y - reach * .64, base + bend, y - reach);
+        ctx.quadraticCurveTo(base + bend * .54, y - reach * .58, base + 1.4, y);
+        ctx.closePath();
+        ctx.fillStyle = colors[(variant + blade) % colors.length];
+        ctx.fill();
+      }
+    }
+  }
+
+  function shrub(ctx, variant) {
+    const key = variant * 601;
+    const x = 21 + noise(key) * 20, y = 30 + noise(key + 1) * 15;
+    const colors = ['#344b2e', '#506a37', '#657e42', '#8a9958'];
+    ctx.fillStyle = '#26332670';
+    ctx.beginPath();
+    ctx.ellipse(x + 2, y + 6, 18, 8, .15, 0, Math.PI * 2);
+    ctx.fill();
+    for (let i = 0; i < 13; i++) {
+      const seed = key + i * 19;
+      const angle = noise(seed + 2) * Math.PI * 2;
+      const spread = 4 + noise(seed + 3) * 9;
+      const dx = Math.cos(angle) * spread, dy = Math.sin(angle) * spread * .68;
+      const radius = 4 + noise(seed + 4) * 4;
+      ctx.fillStyle = colors[(i + variant) % colors.length];
+      ctx.beginPath();
+      ctx.ellipse(x + dx, y + dy, radius, radius * .62, angle * .35, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
   function rock(ctx, x, y, radius, seed, colors) {
     ctx.save();
     ctx.translate(x, y);
@@ -80,6 +133,108 @@ const WorldArt = (() => {
     path(ctx, [[-.55, -.57], [-.19, -.66], [-.02, -.48], [-.28, -.34], [-.62, -.39]]);
     ctx.fillStyle = colors[3]; ctx.globalAlpha = .63; ctx.fill();
     ctx.restore();
+  }
+
+  function boulder(ctx, variant) {
+    const colors = boulderColors[variant % boulderColors.length];
+    if (variant % 4 === 3) {
+      rock(ctx, 22, 38, 13, variant + 300, colors);
+      rock(ctx, 41, 28, 17, variant + 410, colors);
+    } else {
+      rock(ctx, 32, 29, 19 + variant % 4, variant + 260, colors);
+      rock(ctx, 17 + variant % 3 * 13, 51, 4, variant + 350, colors);
+    }
+  }
+
+  function largeBoulder(variant) {
+    if (largeBoulders.has(variant)) return largeBoulders.get(variant);
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = textureSize * 2;
+    const ctx = canvas.getContext('2d');
+    const colors = boulderColors[variant % boulderColors.length];
+    // De vier tegels delen één silhouet met een hoge kern en afgebroken flanken.
+    rock(ctx, 32, 71, 23 + variant % 4, variant + 650, colors);
+    rock(ctx, 92, 80, 26, variant + 810, colors);
+    rock(ctx, 65, 60, 42 + variant % 5, variant + 990, colors);
+    rock(ctx, 31, 102, 9, variant + 1200, colors);
+    rock(ctx, 106, 105, 7, variant + 1300, colors);
+    largeBoulders.set(variant, canvas);
+    return canvas;
+  }
+
+  function cliff(ctx, variant, mask) {
+    // De hoge kant sluit aan op het gras. Alleen de randen tonen de afgrond.
+    const edges = [
+      { bit: 1, start: 8, end: 2, startCorner: 128, endCorner: 16, depth: 19, point: (t, d) => [64 - d, t] },
+      { bit: 2, start: 1, end: 4, startCorner: 16, endCorner: 32, depth: 26, point: (t, d) => [64 - t, 64 - d] },
+      { bit: 4, start: 2, end: 8, startCorner: 32, endCorner: 64, depth: 21, point: (t, d) => [d, 64 - t] },
+      { bit: 8, start: 4, end: 1, startCorner: 64, endCorner: 128, depth: 15, point: (t, d) => [t, d] },
+    ];
+    const darkStone = ['#493e33', '#584a38', '#615244', '#3d382f'];
+    const lightStone = ['#80715a', '#8d7a60', '#99876e', '#796c56'];
+    const rim = ['#b2a288', '#c4b498', '#92846b', '#a69a80'];
+    for (const edge of edges) {
+      if (mask & edge.bit) continue;
+      const key = variant * 1511 + edge.bit * 977;
+      const samples = [];
+      const start = mask & edge.start ? 0 : 4;
+      const end = mask & edge.end ? 64 : 60;
+      for (let i = 0; i <= 8; i++) {
+        const sample = key + i * 31;
+        const endpoint = i === 0 || i === 8;
+        const t = start + (end - start) * i / 8 + (endpoint ? 0 : (noise(sample) - .5) * 5);
+        // Waar de afgrond om een buur buigt, loopt dit vlak aan het uiteinde uit.
+        const corner = i <= 1 ? edge.startCorner : i >= 7 ? edge.endCorner : 0;
+        const taper = corner && mask & corner ? (endpoint ? .04 : .62) : 1;
+        const foot = (endpoint ? 5 : 2 + noise(sample + 1) * 8) * taper;
+        const crest = (edge.depth + (endpoint ? 0 : (noise(sample + 2) - .5) * 13)) * taper;
+        samples.push({ t, foot, crest, taper });
+      }
+
+      const at = (sample, depth) => edge.point(sample.t, depth);
+      const band = (outer, inner, fill) => {
+        path(ctx, [...samples.map(s => at(s, outer(s))), ...samples.map(s => at(s, inner(s))).reverse()]);
+        ctx.fillStyle = fill;
+        ctx.fill();
+      };
+      band(s => Math.max(0, s.foot - 6 * s.taper), s => s.foot + 4 * s.taper, '#211d186c');
+      band(s => s.crest - 1, s => s.crest + 9 * s.taper, '#6d563750');
+      band(s => s.foot, s => s.crest, '#3f352b');
+
+      for (let i = 0; i < samples.length - 1; i++) {
+        const a = samples[i], b = samples[i + 1], sample = key + i * 47;
+        const turn = noise(sample + 3);
+        const t = a.t + (b.t - a.t) * (.28 + turn * .35);
+        const fold = edge.point(t, (a.crest + b.crest) * .28);
+        const aTop = at(a, a.crest), bTop = at(b, b.crest);
+        const aFoot = at(a, a.foot), bFoot = at(b, b.foot);
+        const face = Math.floor(noise(sample + 5) * darkStone.length);
+        path(ctx, [aTop, bTop, bFoot, fold, aFoot]);
+        ctx.fillStyle = darkStone[face];
+        ctx.fill();
+        path(ctx, [aTop, bTop, fold, at(a, a.foot + (a.crest - a.foot) * .25)]);
+        ctx.fillStyle = lightStone[face];
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(...bTop);
+        ctx.lineTo(...fold);
+        ctx.lineTo(...bFoot);
+        ctx.strokeStyle = '#2c261dc4';
+        ctx.lineWidth = .8 + turn;
+        ctx.stroke();
+
+        path(ctx, [aTop, at(a, a.crest + 2 * a.taper),
+          edge.point(t, (a.crest + b.crest) / 2 + 5 * turn), bTop,
+          at(b, b.crest - 2 * b.taper), at(a, a.crest - 2 * a.taper)]);
+        ctx.fillStyle = rim[face];
+        ctx.fill();
+
+        if (turn > .47 && i > 0) {
+          const [rx, ry] = edge.point(t, a.foot * .45);
+          rock(ctx, rx, ry, 1.5 + turn * 2.3, sample, boulderColors[2]);
+        }
+      }
+    }
   }
 
   function ore(ctx, code, variant, density) {
@@ -169,8 +324,12 @@ const WorldArt = (() => {
     if (code === 1) water(ctx, detail);
     else {
       grass(ctx, variant);
+      if (code === 0 && detail === 1) tallGrass(ctx, variant);
+      if (code === 0 && detail === 2) shrub(ctx, variant);
       if (oreColors[code]) ore(ctx, code, variant, detail);
       if (code === 7) oil(ctx, variant);
+      if (code === 8) boulder(ctx, variant);
+      if (code === 9) cliff(ctx, variant, detail);
     }
     tiles.set(key, canvas);
     return canvas;
@@ -200,10 +359,26 @@ const WorldArt = (() => {
     const variant = tileVariant(index);
     const density = Math.ceil(world.amount[index] * 4);
     const oreCode = oreColors[code] && density ? code : 0;
-    const image = code === 1
-      ? texture(1, 0, shoreMask(world, x, y))
-      : texture(code === 7 ? code : oreCode, variant, oreCode ? density : 0);
+    let detail = code === 0 ? world.vegetation?.[index] || 0 : oreCode ? density : 0;
+    if (code === 1) detail = shoreMask(world, x, y);
+    if (code === 9) {
+      for (let i = 0; i < neighbors.length; i++) {
+        const [dx, dy] = neighbors[i];
+        const nx = x + dx, ny = y + dy;
+        if (nx >= 0 && ny >= 0 && nx < world.w && ny < world.h && world.tiles[ny * world.w + nx] === 9) detail |= 1 << i;
+      }
+    }
+    const anchor = code === 8 ? world.largeRocks?.get(index) : undefined;
+    const textureCode = anchor !== undefined ? 0 : code === 1 || code >= 7 ? code : oreCode;
+    const image = texture(textureCode, code === 1 ? 0 : variant, detail);
     ctx.drawImage(image, left, top, tile + overlap, tile + overlap);
+    if (anchor !== undefined) {
+      // Splits één tekening aan tegelranden zodat ook chunkgrenzen kloppen.
+      const sourceX = (x - anchor % world.w) * textureSize;
+      const sourceY = (y - Math.floor(anchor / world.w)) * textureSize;
+      ctx.drawImage(largeBoulder(tileVariant(anchor)), sourceX, sourceY, textureSize, textureSize,
+        left, top, tile, tile);
+    }
   }
 
   function ripple(ctx, x, y, left, top, tile, time, variant) {
@@ -231,7 +406,9 @@ const WorldArt = (() => {
   }
 
   function overviewTile(ctx, world, index) {
-    ctx.fillStyle = overviewColors[world.tiles[index]] || overviewColors[0];
+    const code = world.tiles[index];
+    const plant = code === 0 ? world.vegetation?.[index] : 0;
+    ctx.fillStyle = plant === 1 ? '#576e42' : plant === 2 ? '#334e35' : overviewColors[code] || overviewColors[0];
     ctx.fillRect(index % world.w, Math.floor(index / world.w), 1, 1);
   }
 

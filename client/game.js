@@ -59,6 +59,8 @@ const AC_CRAFT_TIME = 1000; // ms per autocrafter-item (zelfde tempo als hand-cr
 const T_WATER = 1;
 const T_TREE = RES.wood.code;
 const T_OIL = 7;
+const T_ROCK = 8;
+const T_CLIFF = 9;
 const PLAYER_SPEED = 4.2;
 
 // ---------------- staat
@@ -177,13 +179,20 @@ function connect(name) {
           w: m.world.w, h: m.world.h,
           tiles: new Uint8Array(m.world.tiles),
           amount: new Float32Array(m.world.amount),
+          vegetation: new Uint8Array(m.world.vegetation || m.world.w * m.world.h),
           spawn: m.world.spawn,
           oil: m.world.oil || {},
           patches: m.world.patches || [],
+          largeRocks: new Map(),
         };
         tilePatch = new Int32Array(world.w * world.h).fill(-1);
         world.patches.forEach((patch, pid) => {
-          for (const t of patch.idxs) tilePatch[t] = pid;
+          const anchor = patch.idxs[0];
+          const largeRock = patch.idxs.length === 4 && world.tiles[anchor] === T_ROCK;
+          for (const t of patch.idxs) {
+            tilePatch[t] = pid;
+            if (largeRock) world.largeRocks.set(t, anchor);
+          }
         });
         patchUnits = new Array(world.patches.length).fill(null);
         myId = m.you;
@@ -252,7 +261,11 @@ function connect(name) {
           for (const t of patch.idxs) world.amount[t] = frac;
           patchUnits[pid] = { left: m.left, max: m.max };
           if (m.cleared) {
-            for (const t of patch.idxs) { world.tiles[t] = 0; world.amount[t] = 0; }
+            for (const t of patch.idxs) {
+              world.tiles[t] = 0;
+              world.amount[t] = 0;
+              world.largeRocks.delete(t);
+            }
             if (mineTarget && tilePatch[mineTarget.y * world.w + mineTarget.x] === pid) {
               mineTarget = null; send({ t: 'stopmine' });
             }
@@ -287,6 +300,10 @@ function connect(name) {
       }
       case 'place':
         applyBuilding(m.b);
+        if (m.clearedVegetation?.length) {
+          for (const index of m.clearedVegetation) world.vegetation[index] = 0;
+          WorldArt.invalidate(world, m.clearedVegetation);
+        }
         FactoryAudio.play('build', nearbySound(m.b.x, m.b.y));
         break;
       case 'remove':
@@ -367,7 +384,7 @@ function placeValid(type, x, y, rot = 0) {
     if (wx < 0 || wy < 0 || wx >= world.w || wy >= world.h) return false;
     if (world.tiles[wy * world.w + wx] !== T_WATER) return false;
     const land = world.tiles[y * world.w + x];
-    if (land === T_WATER || land === T_TREE || land === T_OIL) return false;
+    if (land === T_WATER || land === T_TREE || land === T_OIL || land === T_ROCK || land === T_CLIFF) return false;
     if (buildingMap.has(bpKey(x, y)) || buildingMap.has(bpKey(wx, wy))) return false;
     if (self && Math.abs(self.x - (x + 0.5)) < 0.7 && Math.abs(self.y - (y + 0.5)) < 0.7) return false;
     return true;
@@ -375,7 +392,7 @@ function placeValid(type, x, y, rot = 0) {
   for (const [fx, fy] of footprint(type, x, y, rot)) {
     if (fx < 0 || fy < 0 || fx >= world.w || fy >= world.h) return false;
     const code = world.tiles[fy * world.w + fx];
-    if (code === T_WATER || code === T_TREE || (code === T_OIL && type !== 'pumpjack')) return false;
+    if (code === T_WATER || code === T_TREE || code === T_ROCK || code === T_CLIFF || (code === T_OIL && type !== 'pumpjack')) return false;
     if (buildingMap.has(bpKey(fx, fy))) return false;
     for (const p of players.values()) {
       if (Math.abs(p.x - (fx + 0.5)) < 0.7 && Math.abs(p.y - (fy + 0.5)) < 0.7) return false;
@@ -740,7 +757,9 @@ function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
     const w2 = ts * 2;
     WorldArt.staticMachine(ctx, type, bx, by, w2, w2, valid, 'copper', 1.07);
     drawFluidPorts(b, cx, cy, ts, valid);
-    const busy = !!(hasBurnableFuel(b) && b.water >= 1);
+    const { boilerCycleMs, steamPerCycle, boilerSteamCapacity } = Industry.steamPower;
+    const busy = !ghost && hasBurnableFuel(b) && b.water >= 1 &&
+      (b.out?.n || 0) + steamPerCycle <= boilerSteamCapacity;
     const glow = busy ? 0.5 + 0.5 * Math.sin(t * 6 + seed) : 0;
     if (busy) {
       const light = ctx.createRadialGradient(bx - ts * .23, by + ts * .18, 0, bx - ts * .23, by + ts * .18, ts * .45);
@@ -749,13 +768,13 @@ function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
       ctx.fillStyle = light;
       ctx.fillRect(bx - ts * .73, by - ts * .3, ts, ts);
     }
-    if (b.prog > 0 && b.prog < 1000) {
+    if (b.prog > 0 && b.prog < boilerCycleMs) {
       const bw = ts * 1.6, bh = Math.max(3, ts * 0.14);
       const bby = by - ts * 0.9;
       ctx.fillStyle = 'rgba(0,0,0,.45)';
       ctx.fillRect(bx - bw / 2, bby, bw, bh);
       ctx.fillStyle = '#d8dde5';
-      ctx.fillRect(bx - bw / 2, bby, bw * Math.min(1, b.prog / 1000), bh);
+      ctx.fillRect(bx - bw / 2, bby, bw * Math.min(1, b.prog / boilerCycleMs), bh);
     }
   } else if (type === 'generator') {
     // stoomgenerator: grote kast met bliksem, gele gloed als hij levert (2x6)
@@ -1069,14 +1088,15 @@ canvas.addEventListener('mousedown', (e) => {
   let closest = null, closestD = 0.5;
   for (const it of dropped.values()) {
     const d = Math.hypot(it.x - w.x, it.y - w.y);
-    if (d < closestD) { closest = it; closestD = d; }
+    // Bij overlap ligt het laatst getekende voorwerp bovenop.
+    if (d < closestD || (closest && d === closestD)) { closest = it; closestD = d; }
   }
   if (closest) { send({ t: 'pickup', id: closest.id }); return; }
 
   // minen
   if (!world || tx < 0 || ty < 0 || tx >= world.w || ty >= world.h) return;
   const code = world.tiles[ty * world.w + tx];
-  if (code > T_WATER && code !== T_OIL && !self?.car) {
+  if ((code > T_WATER && code <= T_TREE || code === T_ROCK) && !self?.car) {
     if (mineTarget && mineTarget.x === tx && mineTarget.y === ty) {
       stopMine();
     } else {
@@ -1091,6 +1111,7 @@ addEventListener('wheel', (e) => {
   // pinch-zoom (Ctrl+wheel / trackpad-pinch) blokkeren: die zou de HELE browserpagina
   // visueel zoomen → HUD/chat links afgesneden. Game-zoom werkt alleen met het muiswiel.
   if (e.ctrlKey) { e.preventDefault(); return; }
+  if (e.target !== canvas || e.deltaY === 0) return;
   const f = e.deltaY < 0 ? 1.09 : 1 / 1.09;
   camera.tzoom = Math.min(4.5, Math.max(0.45, (camera.tzoom || camera.zoom) * f));
 }, { passive: false });
@@ -1475,14 +1496,10 @@ function draw() {
   // eigen beweging lokal voorspellen + smooth volgen
   if (self) {
     updatePersonPosition(self, dt);
-    // zoom-afhankelijke verankering: zoomb volgt de speler, zoomb volgt het wereldmidden;
-    // vloeiende overgang zodat uitzoomen de hele layout toont en inzoomen soepel op de speler komt
-    const z = camera.zoom;
-    const follow = Math.min(1, Math.max(0, (z - 0.45) / (1.15 - 0.45)));
-    const ax = self.x * follow + (world ? world.w / 2 : self.x) * (1 - follow);
-    const ay = self.y * follow + (world ? world.h / 2 : self.y) * (1 - follow);
-    camera.x += (ax - camera.x) * Math.min(1, dt * 5);
-    camera.y += (ay - camera.y) * Math.min(1, dt * 5);
+    const offset = self.car ? 0 : .5;
+    const follow = Math.min(1, dt * 5);
+    camera.x += (self.x + offset - camera.x) * follow;
+    camera.y += (self.y + offset - camera.y) * follow;
   }
   for (const p of players.values()) updatePersonPosition(p, dt);
 
@@ -1614,7 +1631,7 @@ function draw() {
     ItemIcons.show(miningIconEl, r === T_TREE ? 'axe' : 'pick');
     miningTextEl.textContent = r === T_TREE
       ? `Kappen · ${amt} hout resterend`
-      : `Mijnen: ${rName} (veld: ${amt} resterend)`;
+      : r === T_ROCK ? `Rots breken · ${amt} steen resterend` : `Mijnen: ${rName} (veld: ${amt} resterend)`;
   } else {
     const idx = mouse.tileY * world.w + mouse.tileX;
     const rate = mouse.tileX >= 0 && mouse.tileX < world.w && world.oil[idx];
@@ -1858,8 +1875,8 @@ function openBuilding(b) {
   if (legendEl) {
     legendEl.textContent =
       OVENS.has(b.type) ? 'Brandstof per beurt · 1 kool of 2 hout' + (b.type === 'steel_furnace' ? ' · dubbele snelheid' : '') :
-      b.type === 'boiler' ? '1 water + (1 kool of 2 hout) → 10 stoom per seconde' :
-      b.type === 'generator' ? 'koppelt automatisch aan aangesloten buizen: wit = stoom in · grijs = leeg · 5 stoom/s → energie · moet in paal-aura staan' :
+      b.type === 'boiler' ? '1 water + (1 kool of 2 hout) → 10 stoom per 2 seconden' :
+      b.type === 'generator' ? '2 energie per stoom · maximaal 5 energie/s · pauzeert bij een vol of losgekoppeld net' :
       Industry.poles[b.type] ? 'Verbindt stroomnetten' :
       b.type === 'pump' ? '5 water/s → aangesloten pijpen' :
       '';
@@ -1976,8 +1993,8 @@ function renderPanel() {
       legendEl.textContent = b.net == null
         ? 'geen net' : `net: ${netEnergy[b.net] || 0} energie opgeslagen`;
     } else if (b.type === 'boiler') {
-      const pct = b.prog > 0 ? ` · ${Math.floor(Math.min(1, b.prog / 1000) * 100)}%` : '';
-      legendEl.textContent = `water: ${Math.floor(b.water || 0)} · stoombuffer: ${b.out ? Math.floor(b.out.n) : 0}` + pct + ' · 1 kool of 2 hout per beurt';
+      const pct = b.prog > 0 ? ` · ${Math.floor(Math.min(1, b.prog / Industry.steamPower.boilerCycleMs) * 100)}%` : '';
+      legendEl.textContent = `water: ${Math.floor(b.water || 0)} · stoombuffer: ${b.out ? Math.floor(b.out.n) : 0}` + pct + ' · 10 stoom per 2 s · 1 kool of 2 hout';
     } else if (b.type === 'lab') {
       const active = technologies[researchState.queue[0]];
       legendEl.textContent = b.net == null || !netEnergy[b.net] ? 'Geen stroom'

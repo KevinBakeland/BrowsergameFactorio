@@ -9,11 +9,12 @@ const path = require('path');
 const express = require('express');
 const http = require('http');
 const { WebSocketServer } = require('ws');
-const { generateWorld, RES, T } = require('./world');
+const { generateWorld, blocksTravel, RES, T } = require('./world');
 const BeltPath = require('../client/belt-paths');
 const Industry = require('../client/industry');
 const FluidIndustry = require('./fluid-industry');
 const { buildGamePrompt, gameHelp } = require('./game-help');
+const { createGameTools, loadGameDocs } = require('./game-help-tools');
 const { SCIENCE, TECHNOLOGIES, REQUIRED_TECH, Research } = require('./research');
 
 const PORT = process.env.PORT || 3000;
@@ -41,10 +42,8 @@ const AC_OUT_CAP = 100;          // max items in het autocrafter-outputslot
 // --- elektriciteit (geakkoord plan 2026-11-18)
 const PUMP_RATE = 5;             // water/sec die de waterpomp in de pijp duwt
 const BOILER_WATER_CAP = 100;    // waterbuffer in de boiler (via pijpen)
-const BOILER_CYCLE = 1000;       // ms per cyclus
-const BOILER_OUT_CAP = 100;      // stoombuffer in de boiler (via pijpen)
+const { boilerCycleMs, steamPerCycle, boilerSteamCapacity, energyPerSteam, generatorPower } = Industry.steamPower;
 const GEN_STEAM_CAP = 20;        // stoombuffer in de stoomgenerator
-const GEN_RATE = 5;              // stoom/sec verbruikt -> energie/sec in het net
 const NET_POOL_CAP = 1000;       // max energie per net
 const POWER_DRAIN = { miner: 1, inserter: 1, autocrafter: 1, lab: 1, inserter_long: 1.5, inserter_fast: 2,
   ...Object.fromEntries(Object.entries(Industry.buildings).filter(([, def]) => def.power).map(([id, def]) => [id, def.power])),
@@ -122,7 +121,7 @@ const itemName = (id) => ITEM_NAMES[id] || id;
 const DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]]; // rot 0=rechts, 1=omlaag, 2=links, 3=omhoog
 
 const world = generateWorld(SEED);
-const { w: MAP_W, h: MAP_H, tiles, amount, spawn, patchOf, patches, oil } = world;
+const { w: MAP_W, h: MAP_H, tiles, amount, spawn, patchOf, patches, oil, rockLoot, vegetation } = world;
 const research = new Research();
 const patchTotal = patches.map((p) => p.total); // overgebleven eenheden per veld
 const tileAt = (x, y) => (x >= 0 && y >= 0 && x < MAP_W && y < MAP_H) ? tiles[y * MAP_W + x] : -1;
@@ -222,8 +221,8 @@ function makePlayer(name, ws) {
     id,
     name: String(name || `Speler${id}`).slice(0, 20),
     color,
-    x: spawn.x + (Math.random() - 0.5),
-    y: spawn.y + (Math.random() - 0.5),
+    x: spawn.x + 0.25 + Math.random() * 0.5,
+    y: spawn.y + 0.25 + Math.random() * 0.5,
     mx: 0, my: 0,          // inrichting uit input
     mineTarget: null,     // {x,y} de geklikte tegel
     minePatch: null,      // id van het ertsveld dat gemined wordt
@@ -236,6 +235,7 @@ function makePlayer(name, ws) {
     craftProg: 0,     // ms in het huidige item
     ws,
   };
+  for (const item of ['burner_miner', 'oven', 'inserter']) addItem(p.inv, item, 1);
   players.set(id, p);
   return p;
 }
@@ -338,7 +338,7 @@ function bestPatchFor(fp) {
   const counts = new Map();
   for (const [fx, fy] of fp) {
     const code = tileAt(fx, fy);
-    const pid = code > T.WATER && code !== T.TREE ? patchOf[fy * MAP_W + fx] : -1;
+    const pid = code >= T.COAL && code <= T.STONE ? patchOf[fy * MAP_W + fx] : -1;
     if (pid >= 0 && patchTotal[pid] > 0) counts.set(pid, (counts.get(pid) || 0) + 1);
   }
   let best = -1, bn = 0;
@@ -364,7 +364,10 @@ function canPlace(type, x, y, rot = 0) {
       return { ok: false, msg: 'mag niet in het water' };
     }
     if (tileAt(fx, fy) === T.OIL && type !== 'pumpjack') return { ok: false, msg: 'dit is een oliebron voor de pumpjack' };
-    if (tileAt(fx, fy) === T.TREE) return { ok: false, msg: 'kap eerst de boom' };
+    const code = tileAt(fx, fy);
+    if (code === T.TREE) return { ok: false, msg: 'kap eerst de boom' };
+    if (code === T.ROCK) return { ok: false, msg: 'breek eerst het rotsblok' };
+    if (code === T.CLIFF) return { ok: false, msg: 'je kunt niet op een klif bouwen' };
     if (buildingOnTile(fx, fy)) return { ok: false, msg: 'al bebouwd' };
     for (const q of players.values()) {
       if (Math.floor(q.x) === fx && Math.floor(q.y) === fy) return { ok: false, msg: 'er staat een speler' };
@@ -405,7 +408,7 @@ function makeBuilding(type, x, y, rot) {
     b.fwd = -1; b.fsd = -1;                             // dominante stroomrichting (water/stoom)
   }
   if (type === 'boiler') { b.fuel = 0; b.fuelId = null; b.water = 0; b.out = null; b.progress = 0; }
-  if (type === 'generator') { b.steam = 0; b.net = null; b.progress = 0; b._fsteam = -1; }
+  if (type === 'generator') { b.steam = 0; b.net = null; b._fsteam = -1; }
   if (Industry.poles[type] || POWER_CONSUMERS.has(type)) b.net = null;
   buildings.set(bkey(x, y), b);
   bById.set(b.id, b);
@@ -530,7 +533,7 @@ function briefBuilding(b) {
   if (FluidIndustry.types.has(b.type)) o.industry = FluidIndustry.state(b);
   if (Industry.beltKind(b.type) === 'underground') o.exit = b.exit;
   if (ASSEMBLERS.has(b.type)) { o.recipe = b.recipe; o.inputs = b.inputs; o.out = b.out; o.progress = b.progress; }
-  if (b.type === 'boiler') { o.fuel = b.fuel; o.fuelId = b.fuelId; o.water = b.water; o.out = b.out; o.progress = b.progress; }
+  if (b.type === 'boiler') { o.fuel = b.fuel; o.fuelId = b.fuelId; o.water = b.water; o.out = b.out; o.prog = b.progress; }
   if (b.type === 'generator') { o.steam = Math.floor(b.steam); o.net = b.net; }
   if (POWER_CONSUMERS.has(b.type)) o.net = b.net;
   if (Industry.poles[b.type]) o.net = b.net;
@@ -546,9 +549,15 @@ const wss = new WebSocketServer({ server });
 function send(p, msg) {
   if (p.ws && p.ws.readyState === 1) p.ws.send(JSON.stringify(msg));
 }
+const gameDocs = loadGameDocs();
 const help = gameHelp(buildGamePrompt({
   recipes: CRAFT, technologies: TECHNOLOGIES, smelting: SMELT, processes: Industry.processes, names: ITEM_NAMES,
-}), send);
+}), send, {
+  toolsFor: player => createGameTools({
+    player, recipes: CRAFT, names: ITEM_NAMES, documents: gameDocs,
+    lockedBy: id => TECHNOLOGIES[research.lockedBy(id)]?.name,
+  }),
+});
 
 function broadcast(msg, except) {
   const s = JSON.stringify(msg);
@@ -574,7 +583,7 @@ wss.on('connection', (ws) => {
           recipes: CRAFT,
           technologies: TECHNOLOGIES,
           research: research.state(),
-          world: { w: MAP_W, h: MAP_H, spawn, tiles: Array.from(tiles), amount: Array.from(amount), patches, oil },
+          world: { w: MAP_W, h: MAP_H, spawn, tiles: Array.from(tiles), amount: Array.from(amount), patches, oil, vegetation: Array.from(vegetation) },
           players: [...players.values()].map(playerBrief),
           dropped: [...droppedItems.values()],
           buildings: [...buildings.values()].map(briefBuilding),
@@ -717,7 +726,14 @@ wss.on('connection', (ws) => {
           for (const nb of buildings.values()) if (Industry.poles[nb.type] || nb.type === 'generator' || POWER_CONSUMERS.has(nb.type)) bupdate(nb);
         }
         rebuildWaterNets();
-        broadcast({ t: 'place', b: briefBuilding(b) });
+        const clearedVegetation = [];
+        for (const [fx, fy] of fp) {
+          const index = fy * MAP_W + fx;
+          if (!vegetation[index]) continue;
+          vegetation[index] = 0;
+          clearedVegetation.push(index);
+        }
+        broadcast({ t: 'place', b: briefBuilding(b), clearedVegetation });
         break;
       }
       case 'demolish': {
@@ -738,10 +754,6 @@ wss.on('connection', (ws) => {
         if (b.type === 'lab') {
           const [sx, sy] = fpCenter(b);
           for (const slot of b.science) if (slot.n > 0) dropGround(slot.id, slot.n, sx, sy);
-        }
-        if (b.fromInventory) {
-          storeOrDrop(p, b.type, 1);
-          sendInv(p);
         }
         if (b.type === 'car' && b.fuel > 0) dropGround(fuelType(b), b.fuel, b.vx, b.vy);
         if (b.type === 'chest') {
@@ -768,6 +780,10 @@ wss.on('connection', (ws) => {
           const [bcx, bcy] = fpCenter(b);
           if (b.fuel > 0) dropGround(fuelType(b), b.fuel, bcx, bcy);
           // water + stoombuffer verdampen bij sloop — vloeistoffen droppen nooit
+        }
+        if (b.fromInventory) {
+          const [dropX, dropY] = b.type === 'car' ? [b.vx, b.vy] : fpCenter(b);
+          dropGround(b.type, 1, dropX, dropY);
         }
         // generator: stoombuffer verdampen bij sloop — vloeistof drupt niet uit
         if (Industry.poles[b.type] || b.type === 'generator' || POWER_CONSUMERS.has(b.type)) {
@@ -879,9 +895,6 @@ function queueCost(p, extraId) {
 }
 
 function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
-function inRange(p, tx, ty) {
-  return Math.hypot(tx + 0.5 - p.x, ty + 0.5 - p.y) <= MINE_RANGE;
-}
 function patchInRange(p, pid) {
   if (pid < 0) return false;
   for (const idx of patches[pid].idxs) {
@@ -1333,7 +1346,7 @@ function driveCar(p, car, dt) {
   const tx = Math.floor(x), ty = Math.floor(y);
   const code = tileAt(tx, ty);
   const obstacle = buildingOnTile(tx, ty);
-  if (code < 0 || code === T.WATER || code === T.TREE || code === T.OIL || (obstacle && obstacle !== car)) return;
+  if (code < 0 || blocksTravel(code) || code === T.TREE || code === T.OIL || (obstacle && obstacle !== car)) return;
   if (car.burn <= 0) {
     const cost = FUEL_COST[fuelType(car)];
     if (car.fuel < cost) return;
@@ -1457,7 +1470,7 @@ function tickInserter(b, dt) {
       if (addFuel(pb, b.buf.res, b.buf.n)) {
         b.buf = null; bupdate(pb); placed = true;
       } else if (b.buf.res === 'steam' && (!pb.out || pb.out.id === 'steam')) {
-        const move = Math.min(BOILER_OUT_CAP - (pb.out ? pb.out.n : 0), b.buf.n);
+        const move = Math.min(boilerSteamCapacity - (pb.out ? pb.out.n : 0), b.buf.n);
         if (move > 0) {
           if (!pb.out) pb.out = { id: 'steam', n: 0 };
           pb.out.n += move; b.buf.n -= move;
@@ -1549,32 +1562,36 @@ function tickPump(b, dt) {
   }
 }
 
-// Boiler: water en brandstof leveren 10 stoom per cyclus.
+// Laat een hele portie in de uitvoerbuffer passen voordat de boiler brandstof verbruikt.
 function tickBoiler(b, dt) {
   const cost = FUEL_COST[fuelType(b)];
-  const can = b.water >= 1 && b.fuel >= cost && (!b.out || (b.out.id === 'steam' && b.out.n < BOILER_OUT_CAP));
-  if (!can) { b.progress = 0; return; }
+  const can = b.water >= 1 && b.fuel >= cost &&
+    (!b.out || (b.out.id === 'steam' && b.out.n + steamPerCycle <= boilerSteamCapacity));
+  if (!can) {
+    if (b.progress > 0) {
+      b.progress = 0;
+      bupdate(b);
+    }
+    return;
+  }
   b.progress += dt * 1000;
-  if (b.progress < BOILER_CYCLE) return;
+  if (b.progress < boilerCycleMs) return;
   b.progress = 0;
   b.water -= 1;
   removeFuel(b, cost);
   if (!b.out) b.out = { id: 'steam', n: 0 };
-  b.out.n += 10;
+  b.out.n += steamPerCycle;
   bupdate(b);
 }
 
-// Stoomgenerator: verbruikt stoom uit de buffer en levert energie aan zijn net.
-// 1 stoom = 1 energie; buiten een paal-aura levert de generator niks op.
+// Verbruik precies de hoeveelheid stoom die het aangesloten net kan opnemen.
 function tickGenerator(b, dt) {
-  if (b.steam <= 0) { b.progress = 0; return; }
-  const consume = Math.min(GEN_RATE * dt, b.steam);
-  b.steam -= consume;
-  b.progress += consume; // status: verbruikte stoom (niet ge-synced, visueel op client)
-  if (b.net) {
-    const net = nets.get(b.net);
-    if (net) net.energy = Math.min(NET_POOL_CAP, net.energy + consume);
-  }
+  const net = nets.get(b.net);
+  if (!net || b.steam <= 0) return;
+  const energy = Math.min(generatorPower * dt, b.steam * energyPerSteam, NET_POOL_CAP - net.energy);
+  if (energy <= 0) return;
+  b.steam -= energy / energyPerSteam;
+  net.energy += energy;
 }
 
 // Pijpen: continue vloeistofnetwerk (omnidirectioneel), EERSTE vloeistof wint.
@@ -1848,9 +1865,8 @@ function tick() {
     if (dx !== 0 && dy !== 0) { dx *= 0.7071; dy *= 0.7071; }
     const nx = p.x + dx * PLAYER_SPEED * dt;
     const ny = p.y + dy * PLAYER_SPEED * dt;
-    // bots in water / buiten de map
-    if (!isWater(Math.floor(nx), Math.floor(p.y))) p.x = clamp(nx, 0.5, MAP_W - 0.5);
-    if (!isWater(Math.floor(p.x), Math.floor(ny))) p.y = clamp(ny, 0.5, MAP_H - 0.5);
+    if (!blocksTravel(tileAt(Math.floor(nx), Math.floor(p.y)))) p.x = clamp(nx, 0.5, MAP_W - 0.5);
+    if (!blocksTravel(tileAt(Math.floor(p.x), Math.floor(ny)))) p.y = clamp(ny, 0.5, MAP_H - 0.5);
 
     // --- mijnen (een aaneengesloten ertsveld is één geheel)
     const mt = p.mineTarget;
@@ -1874,6 +1890,10 @@ function tick() {
         if (mined > 0) {
           const frac = patchTotal[pid] / patch.max;
           for (const ti of patch.idxs) amount[ti] = frac; // init-state houdt actueel
+          if (patchTotal[pid] === 0) {
+            const bonus = rockLoot.get(pid);
+            if (bonus) storeOrDrop(p, bonus.id, bonus.n);
+          }
           sendInv(p);
           if (patchTotal[pid] <= 0) {
             for (const ti of patch.idxs) { tiles[ti] = 0; amount[ti] = 0; }
