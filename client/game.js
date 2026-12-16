@@ -65,6 +65,8 @@ const PLAYER_SPEED = 4.2;
 
 // ---------------- staat
 let ws, joined = false;
+let tutorialStage = null;
+let tutorialStageComplete = false;
 let cheatEnabled = false;
 let technologies = {};
 let researchState = { queue: [], progress: {}, completed: [] };
@@ -165,8 +167,8 @@ function screenToWorld(sx, sy) {
 }
 
 // ---------------- netwerk
-function connect(name) {
-  const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
+function connect(name, tutorial = false) {
+  const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + (tutorial ? '/tutorial' : '');
   ws = new WebSocket(url);
 
   ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name }));
@@ -201,6 +203,7 @@ function connect(name) {
         researchState = m.research || researchState;
         buildResearchPanel();
         renderResearch();
+        tutorialStage = m.tutorialStep ?? null;
         if (m.recipes) {
           CRAFT_UI = Object.entries(m.recipes).map(([id, r]) => ({ id, inputs: Object.entries(r.inputs), n: r.output.n, ms: r.ms, machineOnly: r.machineOnly }));
           buildCraftPanel();
@@ -225,7 +228,26 @@ function connect(name) {
         camera.x = self.x; camera.y = self.y;
         document.getElementById('join').style.display = 'none';
         joined = true;
+        if (tutorial) {
+          document.getElementById('tutorialExit').hidden = false;
+          renderTutorial(m.tutorialStep, m.tutorialComplete);
+        }
         document.getElementById('sideMenu').hidden = false;
+        break;
+      }
+      case 'tutorial': {
+        if (m.destination) {
+          const [x, y] = m.destination;
+          camera.x = self.tx = self.x = x;
+          camera.y = self.ty = self.y = y;
+          mineTarget = null;
+          keys = {};
+          placing = null;
+          dragging = null;
+          closePanel();
+          invCraftEl.hidden = true;
+        }
+        renderTutorial(m.step, m.complete);
         break;
       }
       case 'join': addPlayer(m.p); break;
@@ -313,14 +335,17 @@ function connect(name) {
       case 'craftdone': FactoryAudio.play('craft'); break;
       case 'bupdate': updateBuilding(m); break;
       case 'belts': receiveBeltItems(m.items || []); pipeState = m.pipes || {}; break;
-      case 'nets': netEnergy = { ...m.nets }; if (openPanel) renderPanel(); break;
+      case 'nets':
+        netEnergy = { ...m.nets };
+        if (openPanel) renderPanel();
+        break;
       case 'perr': toast(m.msg); break;
     }
   };
 
-  ws.onclose = () => {
+  ws.onclose = (event) => {
     if (joined) setTimeout(() => location.reload(), 1200);
-    else toast('Kan geen verbinding maken met de server. Probeer opnieuw.');
+    else toast(event.reason || 'Kan geen verbinding maken met de server. Probeer opnieuw.');
   };
 }
 
@@ -427,7 +452,7 @@ function hasBurnableFuel(b) {
 
 function drawPowerWarning(b, cx, cy, ts, t) {
   const burner = BURNERS.has(b.type);
-  const ok = burner ? b.fuel || b.charge || b.buf : b.net != null && (netEnergy[b.net] || 0) > 0;
+  const ok = burner ? b.fuel || b.charge || b.buf : b.powered;
   if (ok) return;
   let left = b.x, right = b.x, top = b.y;
   for (const [x, y] of footprint(b.type, b.x, b.y, b.rot)) {
@@ -489,6 +514,74 @@ function drawBelt(b, sx, sy, ts, t, valid) {
       ctx.beginPath(); ctx.moveTo(-.058, -.085); ctx.lineTo(.027, 0); ctx.lineTo(-.058, .085); ctx.stroke();
       ctx.restore();
     }
+  }
+  ctx.restore();
+}
+
+function pipeConnections(b) {
+  const connections = [];
+  DIRS.forEach(([dx, dy], direction) => {
+    const neighbor = buildingAtTile(b.x + dx, b.y + dy);
+    if (!neighbor) return;
+    if (['pipe', 'pump', 'boiler', 'generator'].includes(neighbor.type)
+      || (Industry.buildings[neighbor.type] && Industry.fluidPorts({ ...neighbor, ...neighbor.industry })
+        .some(port => port.x === b.x && port.y === b.y))) {
+      connections.push(direction);
+    }
+  });
+  return connections.length ? connections : [b.rot, (b.rot + 2) % 4];
+}
+
+function pipePath(connections, flow) {
+  const path = new Path2D();
+  const point = (direction, distance) => DIRS[direction].map(component => component * distance);
+  if (connections.length === 2) {
+    const [first, second] = connections[0] === flow ? [...connections].reverse() : connections;
+    path.moveTo(...point(first, .5));
+    if ((first + 2) % 4 !== second) {
+      path.lineTo(...point(first, .27));
+      path.quadraticCurveTo(0, 0, ...point(second, .27));
+    }
+    path.lineTo(...point(second, .5));
+  } else {
+    for (const direction of connections) {
+      const edge = point(direction, .5);
+      if (direction === (flow + 2) % 4 && flow >= 0) {
+        path.moveTo(...edge);
+        path.lineTo(0, 0);
+      } else {
+        path.moveTo(0, 0);
+        path.lineTo(...edge);
+      }
+    }
+  }
+  return path;
+}
+
+function drawPipe(b, sx, sy, ts, t, valid) {
+  const state = pipeState[b.id] || {};
+  const fluid = state.f || (state.s ? 'steam' : state.w ? 'water' : null);
+  const flow = (state.f ? state.fd : state.s ? state.sd : state.wd) ?? -1;
+  const path = pipePath(pipeConnections(b), flow);
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.scale(ts, ts);
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'round';
+  for (const [width, color] of [
+    [.37, '#202b30'], [.29, valid ? '#94a4a2' : '#96675e'], [.20, valid ? '#435d64' : '#5e3b36'],
+  ]) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.stroke(path);
+  }
+  if (fluid) {
+    ctx.strokeStyle = valid ? Industry.liquids[fluid] : '#e07070';
+    ctx.lineWidth = .09;
+    ctx.lineCap = 'round';
+    ctx.setLineDash([.15, .31]);
+    ctx.lineDashOffset = flow < 0 ? 0 : -((t * .65) % .46);
+    ctx.stroke(path);
   }
   ctx.restore();
 }
@@ -669,7 +762,7 @@ function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
     ctx.lineWidth = Math.max(1, ts * .065);
     ctx.beginPath(); ctx.arc(bx, by - ts * .09, ts * .78, Math.PI * 1.12, Math.PI * 1.65); ctx.stroke();
     const tech = technologies[researchState.queue[0]];
-    const active = !ghost && netEnergy[b.net] > 0 && tech?.packs.every((id) =>
+    const active = !ghost && b.powered && tech?.packs.every((id) =>
       b.science.some((slot) => slot.id === id && (slot.n > 0 || slot.charge > 0)));
     ctx.fillStyle = active ? '#74dcd2' : '#54727f';
     ctx.fillRect(bx - ts * 0.40, by + ts * 1.05, ts * 0.80, ts * 0.08);
@@ -717,50 +810,7 @@ function drawBuilding(b, cx, cy, ts, ghost, valid, t = 0) {
     ctx.beginPath(); ctx.arc(wx, wy, ts * (.34 + pulse * .10), 0, 7); ctx.stroke();
     WorldArt.staticMachine(ctx, type, sx, sy, ts, ts, valid, 'teal', 1.09);
   } else if (type === 'pipe') {
-    // staalblauwe pijp, DUNNER dan een band. Inhoud bepaalt de streep + animatie:
-    //   leeg = rustig (geen streep), water = blauw + stroom, stoom = wit + stroom
-    // Richting: automatische stroomrichting van de server (st.sd / st.wd) — de
-    // pijp "draait" mee met de echte stroom; pas zonder stroom valt terug op rotatie.
-    const seed = b.id || 0;
-    const st = pipeState[b.id] || { w: false, s: false };
-    const hasWater = st.w, hasSteam = st.s;
-    const fd = st.f ? st.fd : hasSteam ? st.sd : (hasWater ? st.wd : -1);
-    const d = (fd != null && fd >= 0) ? DIRS[fd] : DIRS[rot % 4];
-    WorldArt.chassis(ctx, sx - ts * .32, sy - ts * .32, ts * .64, ts * .64, 'iron', valid);
-    ctx.strokeStyle = '#202b30';
-    ctx.lineWidth = ts * .37;
-    ctx.beginPath(); ctx.moveTo(sx - d[0] * ts / 2, sy - d[1] * ts / 2); ctx.lineTo(sx + d[0] * ts / 2, sy + d[1] * ts / 2); ctx.stroke();
-    ctx.strokeStyle = valid ? '#94a4a2' : '#96675e';
-    ctx.lineWidth = ts * .29;
-    ctx.stroke();
-    const half = ts * 0.13;
-    ctx.save();
-    ctx.beginPath();
-    if (d[0] !== 0) ctx.rect(sx - ts / 2, sy - half, ts, half * 2);
-    else            ctx.rect(sx - half, sy - ts / 2, half * 2, ts);
-    ctx.clip();
-    ctx.fillStyle = valid ? '#435d64' : '#5e3b36';
-    ctx.fillRect(sx - ts / 2, sy - ts / 2, ts, ts);
-    if (hasWater || hasSteam || st.f) {
-      const spacing = ts * 0.5;
-      const dirSign = d[0] !== 0 ? d[0] : d[1];
-      const scroll = (((t * 20 + seed) * dirSign) % spacing + spacing) % spacing;
-      // kleur: stoom = wit (wint bij beide), water = blauw
-      const stripe = st.f ? Industry.liquids[st.f] : hasSteam
-        ? (valid ? 'rgba(255,255,255,0.85)' : 'rgba(224,112,112,0.7)')
-        : (valid ? 'rgba(90,170,255,0.9)' : 'rgba(224,112,112,0.7)');
-      ctx.strokeStyle = stripe;
-      ctx.lineWidth = Math.max(2, ts * 0.1);
-      ctx.lineCap = 'round';
-      for (let s = -ts / 2 + scroll; s < ts / 2; s += spacing) {
-        ctx.beginPath();
-        if (d[0] !== 0) { ctx.moveTo(sx + s - ts * 0.1, sy); ctx.lineTo(sx + s + ts * 0.1, sy); }
-        else            { ctx.moveTo(sx, sy + s - ts * 0.1); ctx.lineTo(sx, sy + s + ts * 0.1); }
-        ctx.stroke();
-      }
-      ctx.lineCap = 'butt';
-    }
-    ctx.restore();
+    drawPipe(b, sx, sy, ts, t, valid);
   } else if (type === 'boiler') {
     // stalen ketel met vuurdeur + voortgangsbalk (2x2)
     const seed = b.id || 0;
@@ -982,6 +1032,7 @@ function updateBuilding(m) {
   if (m.science) b.science = m.science;
   if ('store' in m) b.store = m.store;
   if ('active' in m) b.active = m.active;
+  if ('powered' in m) b.powered = m.powered;
   // buf kan null zijn (item geplaatst) — update altijd wanneer het veld present is
   if ('buf' in m) {
     if (m.buf) b._lastRes = m.buf.res; // onthoud laatste res voor animatie
@@ -1601,6 +1652,12 @@ function draw() {
     }
   }
 
+  for (const [x, y, size = 1] of tutorialHighlights) {
+    ctx.strokeStyle = '#f6d775';
+    ctx.lineWidth = 3;
+    ctx.strokeRect((x - cx) * ts + innerWidth / 2, (y - cy) * ts + innerHeight / 2, size * ts, size * ts);
+  }
+
   // gedropte items op de grond
   for (const it of dropped.values()) {
     if (!ITEMS[it.res]) continue;
@@ -1910,7 +1967,7 @@ function industryStatus(b) {
       ' · kool of hout in de brandstofsleuf';
   }
   const lines = [];
-  if (b.net == null || !netEnergy[b.net]) lines.push('Geen stroom');
+  if (POWER_CONSUMERS.has(b.type) && !b.powered) lines.push('Geen stroom');
   if (b.type === 'pumpjack') lines.push('Oliebron · ' + state.oilRate + '/s');
   if (b.type === 'fluid_pump') lines.push(state.running ? 'Pompt vloeistof' : 'Sluit aan op twee pijpen');
   const recipe = Industry.processes[state.recipe];
@@ -2000,7 +2057,7 @@ function renderPanel() {
       legendEl.textContent = `water: ${Math.floor(b.water || 0)} · stoombuffer: ${b.out ? Math.floor(b.out.n) : 0}` + pct + ' · 10 stoom per 2 s · 1 kool of 2 hout';
     } else if (b.type === 'lab') {
       const active = technologies[researchState.queue[0]];
-      legendEl.textContent = b.net == null || !netEnergy[b.net] ? 'Geen stroom'
+      legendEl.textContent = !b.powered ? 'Geen stroom'
         : !active ? `Kies een onderzoek met ${keyName(BINDS.research)}` : active.packs.every((id) => b.science.some((slot) => slot.id === id && (slot.n || slot.charge)))
           ? active.name : 'Wacht op science packs';
     } else if (b.industry || b.type === 'car') {
@@ -2012,7 +2069,7 @@ function renderPanel() {
     } else if (POWER_CONSUMERS.has(b.type)) {
       legendEl.textContent = b.net == null
         ? 'Geen stroom · buiten bereik van een paal'
-        : `Net: ${netEnergy[b.net] || 0} energie opgeslagen`;
+        : b.powered ? `Net: ${netEnergy[b.net] || 0} energie opgeslagen` : 'Geen stroom';
     }
   }
   const n = panelSlots.length;
@@ -2077,8 +2134,13 @@ function buildCraftPanel() {
   const buildingGrid = document.getElementById('buildingCraftSlots');
   partGrid.replaceChildren();
   buildingGrid.replaceChildren();
-  document.getElementById('buildingCraftGroup').hidden = !CRAFT_UI.some((r) => BUILD_DEFS[r.id]);
-  for (const { id, inputs, n, machineOnly } of CRAFT_UI) {
+  const guided = tutorialStage !== null && tutorialStage < 5;
+  const recipes = guided ? CRAFT_UI.filter(recipe => tutorialStage === 1 && recipe.id === 'gear') : CRAFT_UI;
+  const note = document.getElementById('tutorialCraftNote');
+  note.hidden = !guided || recipes.length > 0;
+  note.textContent = note.hidden ? '' : 'Volg de opdracht op het scherm.';
+  document.getElementById('buildingCraftGroup').hidden = !recipes.some((r) => BUILD_DEFS[r.id]);
+  for (const { id, inputs, n, machineOnly } of recipes) {
     const slot = document.createElement('button');
     slot.type = 'button';
     slot.className = 'craft-slot';
@@ -2101,7 +2163,8 @@ function buildCraftPanel() {
     const recipe = inputs.map(([ingredient, amount]) => `${amount}× ${itemName(ingredient)}`).join(' + ');
     slot.title = `${n}× ${itemName(id)} — ${recipe}`;
     const lock = recipeLock(id);
-    if (lock) { slot.disabled = true; slot.title += ` · Onderzoek eerst ${lock}`; }
+    if (guided && tutorialStageComplete) { slot.disabled = true; }
+    else if (lock) { slot.disabled = true; slot.title += ` · Onderzoek eerst ${lock}`; }
     else if (machineOnly) { slot.disabled = true; slot.title += ' · Alleen in een assembling machine'; }
     slot.setAttribute('aria-label', slot.title);
     slot.append(icon, queue, name, costs);
@@ -2253,14 +2316,95 @@ const savedName = localStorage.getItem('fabriek_name') || '';
 document.getElementById('nameInput').value = savedName;
 document.getElementById('nameInput').focus();
 
-function start() {
+const tutorialPanel = document.getElementById('tutorial');
+let tutorialHighlights = [];
+
+function tutorialKey(binding) {
+  const key = document.createElement('kbd');
+  key.textContent = keyName(binding);
+  return key;
+}
+
+function renderTutorial(step, complete = false) {
+  tutorialStage = step;
+  tutorialStageComplete = complete;
+  buildCraftPanel();
+  const steps = [
+    {
+      title: '1. Verzamel steenkool',
+      action: ['Klik terwijl je stilstaat op de geel gemarkeerde steenkooltegel. Wacht tot je een stuk hebt gewonnen.'],
+      why: 'Grondstoffen haal je uit de wereld. Steenkool is brandstof voor onder andere ovens en boilers.',
+      expected: 'De steenkool verschijnt in je inventaris.',
+      result: 'Je hebt steenkool gewonnen. Bij de volgende oefenplek vind je nieuw materiaal in een kist.',
+      highlights: [[48, 25]],
+    },
+    {
+      title: '2. Maak een tandwiel',
+      action: ['Klik op de gemarkeerde kist en druk op ', tutorialKey(BINDS.inv), ' om je inventaris te openen. Sleep een stapel ijzerstaven naar een vrij vakje. Druk op ', tutorialKey(BINDS.craft), ' en klik op Tandwiel.'],
+      why: 'Bij craften zet een recept grondstoffen of onderdelen om in iets nieuws. Tandwielen zijn bijvoorbeeld nodig voor waterpompen.',
+      expected: 'E?n ijzerstaaf levert twee tandwielen op.',
+      result: 'Je hebt twee tandwielen gemaakt. Bij de oven leer je hoe je zelf ijzerstaven maakt.',
+      highlights: [[26, 104]],
+    },
+    {
+      title: '3. Smelt ijzer in de oven',
+      action: ['Haal ijzererts en steenkool uit de kist met je inventaris open via ', tutorialKey(BINDS.inv), '. Klik op de oven en sleep het erts naar Grondstof en de steenkool naar Brandstof.'],
+      why: 'De oven verbrandt steenkool om ijzererts te smelten. Zodra beide vakken gevuld zijn, begint hij vanzelf.',
+      expected: 'Na enkele seconden verschijnt een ijzerstaaf in het vak Product.',
+      result: 'De oven heeft een ijzerstaaf gemaakt. De volgende machine gebruikt steenkool om water te verwarmen.',
+      highlights: [[174, 128], [175, 129]],
+    },
+    {
+      title: '4. Maak stoom in de boiler',
+      action: ['Volg de pijpen van de waterpomp naar de boiler. Open je inventaris met ', tutorialKey(BINDS.inv), ', haal steenkool uit de kist en sleep die naar Brandstof in de boiler.'],
+      why: 'De pomp levert water. De boiler verwarmt het water met steenkool en stuurt de stoom via een aparte leiding naar de generator.',
+      expected: 'De generator ontvangt stoom. Om daar stroom van te maken heeft hij nog een stroompaal nodig.',
+      result: 'De stoom heeft de generator bereikt. Je gaat nu naar de andere kant van de opstelling om het stroomnet aan te sluiten.',
+      highlights: [[117, 69], [119, 66, 2]],
+    },
+    {
+      title: '5. Sluit de generator aan',
+      action: ['Haal de stroompalen uit de kist. Open je inventaris met ', tutorialKey(BINDS.inv), ', rechtsklik op de stroompaal en plaats die met een linksklik op het gemarkeerde vak.'],
+      why: 'De generator zet stoom om in elektriciteit. Een stroompaal binnen bereik sluit hem aan op het net. Via palen kun je de stroom naar machines brengen.',
+      expected: 'Het stroomnet laadt op. Klik op de generator om de status te bekijken.',
+      result: 'Het stroomnet levert elektriciteit. Rond de tutorial af om een werkende fabriek te bezoeken.',
+      highlights: [[124, 69], [125, 65]],
+    },
+    {
+      title: 'Voorbeeldfabriek',
+      action: ['Volg de productielijn van links naar rechts. De elektrische miner wint kopererts. De armen en banden voeren het erts naar de oven. Daarna maakt de autocrafter koperdraad en stopt een arm die in de laatste kist.'],
+      why: 'Volg de stroomdraden naar het westen om de generator, boiler en waterpomp te bekijken.',
+      expected: 'Klik op de machines om hun inhoud en voortgang te zien. Je kunt in deze wereld verder bouwen.',
+      highlights: [],
+    },
+  ];
+  const current = steps[step];
+  tutorialHighlights = current.highlights;
+  document.getElementById('tutorialTitle').textContent = current.title;
+  document.getElementById('tutorialHint').replaceChildren(...current.action);
+  document.getElementById('tutorialWhy').textContent = current.why || '';
+  document.getElementById('tutorialExpected').textContent = current.expected || '';
+  document.getElementById('tutorialStatus').textContent = complete ? current.result : '';
+  const next = document.getElementById('tutorialNext');
+  next.hidden = !complete;
+  next.textContent = step === steps.length - 2 ? 'Tutorial afronden' : 'Volgende oefening';
+  tutorialPanel.hidden = false;
+}
+
+document.getElementById('tutorialNext').addEventListener('click', () => {
+  if (tutorialStageComplete) send({ t: 'tutorialNext', step: tutorialStage });
+});
+document.getElementById('tutorialExit').addEventListener('click', () => location.reload());
+document.getElementById('tutorialBtn').addEventListener('click', () => start(true));
+
+function start(tutorial = false) {
   if (joined || (ws && ws.readyState !== WebSocket.CLOSED)) return;
   void FactoryAudio.activate();
   const name = document.getElementById('nameInput').value.trim() || 'Speler';
   localStorage.setItem('fabriek_name', name);
-  connect(name);
+  connect(name, tutorial);
 }
-document.getElementById('joinBtn').addEventListener('click', start);
+document.getElementById('joinBtn').addEventListener('click', () => start());
 document.getElementById('nameInput').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') start();
 });

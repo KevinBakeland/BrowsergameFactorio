@@ -30,6 +30,7 @@
       <div class="tab-content" id="craftTab" hidden>
         <h2 class="craft-heading">Onderdelen</h2>
         <div class="craft-grid" id="partCraftSlots"></div>
+        <p id="tutorialCraftNote" class="legend" hidden></p>
         <section id="buildingCraftGroup" hidden>
           <h2 class="craft-heading">Gebouwen</h2>
           <div class="craft-grid" id="buildingCraftSlots"></div>
@@ -68,6 +69,7 @@
 
   <!-- menu rechts onder: controls -->
   <div id="sideMenu" hidden>
+    <button id="tutorialExit" type="button" hidden>Terug naar start</button>
     <button id="researchBtn" type="button" title="Onderzoek openen" data-ui-icon="lab">Onderzoek</button>
     <button id="controlsBtn" title="Toetsen instellen" data-ui-icon="keyboard">Controls</button>
     <button id="soundBtn" type="button" aria-label="Muziek en geluid" aria-pressed="true">Geluid aan</button>
@@ -93,6 +95,15 @@
     <input id="chatInput" aria-label="Spelchat" maxlength="120" placeholder="Typ een bericht of /ai…" autocomplete="off" />
   </div>
 
+  <aside id="tutorial" class="panel" aria-label="Tutorial" hidden>
+    <h2 id="tutorialTitle"></h2>
+    <p id="tutorialHint"></p>
+    <p id="tutorialWhy"></p>
+    <p id="tutorialExpected"></p>
+    <p id="tutorialStatus" role="status"></p>
+    <button id="tutorialNext" type="button" hidden>Volgende oefening</button>
+  </aside>
+
   <!-- join-overlay -->
   <div id="join">
     <div class="joinbox">
@@ -101,6 +112,7 @@
          klik op <b>erts</b> om het te mijnen of op een <b>boom</b> om hout te hakken. Open de game in een tweede tab om samen te spelen!</p>
       <input id="nameInput" maxlength="20" placeholder="Jouw speler-naam" />
       <button id="joinBtn">Meedoen!</button>
+      <button id="tutorialBtn">Singleplayer-tutorial</button>
     </div>
   </div>
 

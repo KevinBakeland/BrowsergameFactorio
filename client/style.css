@@ -187,12 +187,13 @@ html, body { height: 100%; overflow: hidden; overflow: clip; background: #0b0f14
   pointer-events: auto; z-index: 6;
 }
 #soundBtn { margin-top: 5px; }
-#controlsBtn, #soundBtn {
+#tutorialExit { margin: 0 0 6px; }
+#controlsBtn, #soundBtn, #tutorialExit {
   background: rgba(12,17,24,.85); color: #c7d4e0; border: 1px solid #2a3644;
   border-radius: 10px; padding: 8px 14px; font-size: 12.5px; cursor: pointer;
   transition: background .1s, color .1s;
 }
-#controlsBtn:hover, #soundBtn:hover { background: rgba(87,201,155,.16); color: #e8f1f8; border-color: #57c99b; }
+#controlsBtn:hover, #soundBtn:hover, #tutorialExit:hover { background: rgba(87,201,155,.16); color: #e8f1f8; border-color: #57c99b; }
 
 /* keybinds panel */
 #bindPanel {
@@ -265,10 +266,38 @@ html, body { height: 100%; overflow: hidden; overflow: clip; background: #0b0f14
   border: 1px solid #2a3644; background: #0e151d; color: #fff; outline: none;
 }
 #nameInput:focus { border-color: #4d6b8a; }
-#joinBtn {
+:is(#joinBtn, #tutorialBtn) {
   width: 100%; padding: 12px; border: none; border-radius: 10px; font-size: 15px; font-weight: 700;
   background: linear-gradient(180deg, #57c99b, #37a87d); color: #04241a; cursor: pointer;
   transition: transform .08s, filter .15s;
 }
-#joinBtn:hover { filter: brightness(1.08); }
-#joinBtn:active { transform: translateY(1px); }
+:is(#joinBtn, #tutorialBtn):hover { filter: brightness(1.08); }
+:is(#joinBtn, #tutorialBtn):active { transform: translateY(1px); }
+
+#tutorialBtn { margin-top: 8px; background: #294354; }
+#tutorial {
+  position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
+  width: min(390px, calc(100vw - 24px)); box-sizing: border-box;
+  padding: 12px; z-index: 8; pointer-events: auto;
+}
+#tutorial h2 { font-size: 15px; margin: 0 0 6px; }
+#tutorial p { margin: 0 0 8px; line-height: 1.4; }
+#tutorial p:empty { display: none; }
+#tutorial kbd {
+  display: inline-block; min-width: 1ch; padding: 0 5px;
+  color: #fff4d0; background: #303e4d; border: 1px solid #71869b;
+  border-bottom-width: 3px; border-radius: 4px; font: inherit; font-weight: 700;
+  text-align: center;
+}
+#tutorialExpected { color: #bdcede; }
+#tutorialStatus { color: #b7e48d; }
+@media (max-width: 720px) {
+  #tutorial { top: auto; bottom: 60px; }
+}
+
+#tutorialNext {
+  padding: 7px 12px; border: 1px solid #82aa76; border-radius: 6px;
+  background: #d7edbc; color: #1a2c15; font: inherit; font-weight: 700;
+  cursor: pointer;
+}
+#tutorialNext:hover { background: #ecf8dc; }

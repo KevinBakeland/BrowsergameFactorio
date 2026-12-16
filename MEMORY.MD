@@ -1,5 +1,9 @@
 # Fabriek.io — werknotities
 
+## Interactieve tutorial en pijpbochten (2026-12-16)
+Publiceer de interactieve singleplayer-tutorial, voorbeeldfabriek, gecorrigeerde stroomwaarschuwingen en automatisch aansluitende pijpen op origin/master.
+Via de gameserver getest: gescheiden werelden, alle vijf oefeningen, handmatige voortgang, inventarisregels, teleport naar de voorbeeldfabriek, productie van koperdraad en stroomstatus bij een afgeronde reserve van nul. De aansluitlogica voor pijpen en machinepoorten is afzonderlijk getest. De browserweergave van de pijpbochten en installatie op de VM zijn nog niet gecontroleerd.
+
 ## Publicatie van gameplayverbeteringen (2026-12-15)
 Plan op verzoek. Publiceer de kistfix, waarschuwingen, startinserter, animaties, stapelbediening, zoomfix en mijnbereik samen op origin/master.
 De multiplayer-, kist-, autocrafter-, pijp-, stroom- en spelhulptests slagen. De tickmeting op wereldzaad 1337 gaf 20 positie-updates per seconde. Syntaxis en controle op sleutels in publicatiebestanden slagen. De echte VIVES-dienst is bij deze publicatie niet gebruikt.
