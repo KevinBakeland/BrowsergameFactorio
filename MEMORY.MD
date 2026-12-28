@@ -1,5 +1,11 @@
 # Fabriek.io — werknotities
 
+## Geïllustreerde documentatie (2026-12-28)
+Plan op verzoek. Maak een spelersgids met echte screenshots en breid het technische overzicht uit. Link beide vanuit de README.
+De singleplayer-tutorial is via Chrome op een lokale server doorlopen. De voorbeeldfabriek produceerde koperdraad in de uitvoerkist. In de gids staan zes beelden van de tutorial, crafting, oven, stroom, productielijn en onderzoek.
+Alle zes screenshots zijn visueel gecontroleerd op 1440 × 900. De 52 interne documentverwijzingen, README-link en git diff --check slagen.
+
+
 ## Interactieve tutorial en pijpbochten (2026-12-16)
 Publiceer de interactieve singleplayer-tutorial, voorbeeldfabriek, gecorrigeerde stroomwaarschuwingen en automatisch aansluitende pijpen op origin/master.
 Via de gameserver getest: gescheiden werelden, alle vijf oefeningen, handmatige voortgang, inventarisregels, teleport naar de voorbeeldfabriek, productie van koperdraad en stroomstatus bij een afgeronde reserve van nul. De aansluitlogica voor pijpen en machinepoorten is afzonderlijk getest. De browserweergave van de pijpbochten en installatie op de VM zijn nog niet gecontroleerd.

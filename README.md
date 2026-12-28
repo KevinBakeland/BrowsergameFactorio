@@ -4,9 +4,9 @@ Een kleine **multiplayer Factorio-achtige browsergame**. Je loopt over een
 gegenereerde wereld, mijnt erts, kappt bomen en bouwt machines (ovens,
 inserters, banden, laboratoria, stroomnetten, een olie-industrie).
 
-Alles draait over een **autoritaire server**: clients sturen alleen input, de
-server berekent beweging, mijnwerk en machines. Daardoor zien alle spelers
-exact dezelfde wereld (en je kunt niet cheaten).
+De server berekent beweging, mijnwerk en machines. Spelers in dezelfde multiplayerwereld zien zo dezelfde fabriek.
+
+**Documentatie** · [Spelersgids met screenshots](docs/SPELERSGIDS.md) · [Technische opbouw](PROJECTUITLEG.md)
 
 > **Multiplayer:** open de game in een tweede tab (of deel de link) en speel samen.
 > Er is een spelchat én een privé-spelhulp via `/ai`.
@@ -51,11 +51,11 @@ exact dezelfde wereld (en je kunt niet cheaten).
    http://localhost:3000
    ```
 
-4. **Multiplayer:** open de game in een tweede tab / venster.
+4. Kies **Meedoen** voor multiplayer of **Singleplayer-tutorial** voor vijf oefeningen en een voorbeeldfabriek. Voor multiplayer kun je de game in een tweede tab of venster openen.
 
 Bij start toont de server:
 
-> `Fabriek.io draait op http://localhost:3000 (wereldzaad 1337, 240x180)`
+> `Fabriek.io draait op http://localhost:3000 (wereldzaad 1337)`
 
 > ⚠️ **LET OP:** de wereld leeft alleen in het geheugen van de server.
 > Server herstarten = een verse, lege wereld. Er is nog geen bewaren op schijf.
@@ -130,7 +130,7 @@ Met een geladen school-API-sleutel kun je de tooluitvoering ook in de terminal v
   verbruikers (miner, inserter, machine, lab) hebben stroom nodig. Er worden
   draden getekend tussen palen die daadwerkelijk in één net zitten (niet
   alleen nabij, maar ook binnen elkaars bereik).
-  Paaltypes: `pole` (reach 2.5), `pole_medium` (reach 9), `pole_big` (reach 30).
+  Paaltypes: `pole` (reach 4), `pole_medium` (reach 9), `pole_big` (reach 30).
 - **Onderzoek:** rode + groene science-packs; onderzoeksvelden (labs)
   ontgrendelen nieuwe machines en recepten.
 - **Vloeistoffen:** water, stoom en olie stromen door een pijpnet
